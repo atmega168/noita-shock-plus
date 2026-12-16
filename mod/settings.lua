@@ -98,6 +98,7 @@ mod_settings = {
 	}),
 	group("display", "Display", "For you and your viewers", {
 		toggle("icons", "Show icons", "A small icon while the shocker is shocking or vibrating", true),
+		toggle("preview", "Preview", "Keeps the icons (and the vignette, if it is on) visible, to set up your stream.\nNothing is sent to the shocker.", false),
 		toggle("vignette", "White vignette", "The edges of the screen turn white during a shock", false),
 		slider("vignette_strength", "Vignette strength", "", 60, 10, 100, " $0%"),
 	}),

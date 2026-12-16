@@ -42,12 +42,12 @@ Outputs, limits and effects are normally set in Mod Settings. Switch off "Use th
 - **Hits:** the more health you lose, the longer the shock. The less you have left, the stronger. The strongest is the limit you set for each output.
 - **Fire:** a 5% shock of 300 ms every 500 ms with vibration in between.
 - **Death:** one shock at full strength.
-- **Icons:** shown while a command that was accepted is running.
+- **Icons:** shown while a command that was accepted is running. Without unsafe mods the mod cannot check that, and shows what should be happening instead. "Preview" in Mod Settings keeps them visible while you set up your stream.
 - **Vignette:** the edges of the screen turn white during a shock. Off by default.
 
 ## Emergency stop
 
-**F8** stops everything, also while the game is paused. It stays off, even after a restart, until you press **Shift + F8** (wait two seconds after the last press). The key can be changed in Mod Settings.
+**F8** stops everything, also while the game is paused. It stays off, even after a restart, until you press **Shift + F8** (wait two seconds after the last press). The key can be changed in Mod Settings. A message shows for a few seconds after every press, and at the start of a run that begins with shocks stopped.
 
 - It only works while Noita has focus and responds. If Noita freezes or crashes, the program stops by itself within about a second.
 - OpenShock cuts off a shock that is already running. PiShock has no command for that, so it runs to its end.
