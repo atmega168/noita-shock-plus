@@ -22,6 +22,8 @@ To check your keys, open a terminal in the mod folder and run `noita-shock-plus.
 
 **Linux:** the mod starts the Windows program inside Proton. If that does not work, switch off "Start the program with the game" and run `./noita-shock-plus-linux` instead. It finds the Proton save folder by itself.
 
+Started by the mod, the program is hidden and quits together with Noita. Started by hand, it runs until you close its window.
+
 ## config.json
 
 ```json

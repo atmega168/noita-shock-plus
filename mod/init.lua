@@ -210,8 +210,11 @@ local function StartProgram()
 	local ok, err = pcall(function()
 		local ffi = require("ffi")
 		pcall(ffi.cdef, "unsigned int __stdcall WinExec(const char* command, unsigned int show);")
+		pcall(ffi.cdef, "unsigned int __stdcall GetCurrentProcessId(void);")
+		-- the program watches this process and quits when Noita does
+		local command = '"' .. path .. '" -auto -pid ' .. string.format("%d", tonumber(ffi.C.GetCurrentProcessId()))
 		-- 0 = hidden. It returns at once. A second copy notices the first one and quits.
-		local result = ffi.C.WinExec('"' .. path .. '" -auto', 0)
+		local result = ffi.C.WinExec(command, 0)
 		if result <= 31 then
 			error("WinExec returned " .. tostring(result))
 		end

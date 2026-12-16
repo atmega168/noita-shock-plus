@@ -22,7 +22,8 @@ var version = "dev"
 // Taken by the running copy, so that a second one can tell and leave.
 const instanceAddr = "127.0.0.1:47168"
 
-// Started by the mod, the program leaves when the game has been gone for this long.
+// Started by the mod, the program quits together with Noita. This is only the fallback if
+// Noita's process cannot be watched.
 const idleExit = 5 * time.Minute
 
 func logf(format string, args ...any) { log.Printf(format, args...) }
@@ -31,7 +32,8 @@ func main() {
 	exe, _ := os.Executable()
 	folder := filepath.Dir(exe)
 	configPath := flag.String("config", filepath.Join(folder, "config.json"), "config file")
-	auto := flag.Bool("auto", false, "started by the mod: quit some time after the game has closed")
+	auto := flag.Bool("auto", false, "started by the mod: quit when the game has closed")
+	pid := flag.Int("pid", 0, "quit when this process ends")
 	test := flag.Bool("test", false, "send one gentle vibration to every service that is set up, then quit")
 	flag.Parse()
 
@@ -57,6 +59,16 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *pid != 0 {
+		go func() {
+			if err := waitForExit(*pid); err != nil {
+				logf("Cannot watch Noita's process: %v", err)
+				return
+			}
+			logf("Noita has closed")
+			cancel()
+		}()
+	}
 	run(ctx, *configPath, *auto)
 }
 
@@ -155,7 +167,7 @@ func run(ctx context.Context, configPath string, auto bool) {
 			}
 		}
 		if auto && now.Sub(lastBeat) > idleExit && now.Sub(started) > idleExit {
-			logf("Noita has closed")
+			logf("Noita has been gone for a while")
 			return
 		}
 		if fx.dir == "" || file == nil {
