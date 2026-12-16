@@ -1,0 +1,6 @@
+<Mod
+	name="Noita Shock Plus"
+	description="Sends damage, fire and death to your PiShock or OpenShock. Needs the Noita Shock Plus program, see https://github.com/atmega168/noita-shock-plus"
+	request_no_api_restrictions="1"
+>
+</Mod>
