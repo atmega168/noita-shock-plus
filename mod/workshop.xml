@@ -1,8 +1,0 @@
-<Mod
-	name="Noita Shock Plus"
-	description="Sends damage, fire and death to your PiShock or OpenShock. Needs a small program that has to be downloaded separately: https://github.com/atmega168/noita-shock-plus"
-	tags="gameplay,streaming integration"
-	dont_upload_folders=""
-	dont_upload_files="config.json|noita-shock-plus.log"
->
-</Mod>

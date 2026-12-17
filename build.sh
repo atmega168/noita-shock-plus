@@ -1,27 +1,23 @@
 #!/bin/sh
-# Builds dist/noita_shock_plus.zip (full version for GitHub) and
-# dist/noita_shock_plus_workshop.zip (safe mode, without the program, for the Steam Workshop).
+# Builds dist/noita_shock_plus.zip.
+# Needs pollnet.dll, 32-bit Windows, at $POLLNET_DLL (default vendor/pollnet.dll).
+# GitHub builds it from source, see .github/workflows/build.yml.
 set -eu
 cd "$(dirname "$0")"
 version=${VERSION:-dev}
-flags="-s -w -X main.version=$version"
+dll=${POLLNET_DLL:-vendor/pollnet.dll}
+if [ ! -f "$dll" ]; then
+	echo "pollnet.dll not found at $dll" >&2
+	exit 1
+fi
 out=$(mktemp -d)
-mkdir -p dist "$out/full/noita_shock_plus" "$out/workshop/noita_shock_plus"
-full="$out/full/noita_shock_plus"
-shop="$out/workshop/noita_shock_plus"
-
-(cd program && go vet ./... && go test ./...)
-cp -r mod/. "$full"
-cp -r mod/. "$shop"
-cp README.md LICENSE "$full"
-rm "$full/workshop.xml"
-sed 's/request_no_api_restrictions="1"/request_no_api_restrictions="0"/' mod/mod.xml > "$shop/mod.xml"
-
-export CGO_ENABLED=0
-(cd program
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$flags" -o "$full/noita-shock-plus.exe" .
-GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$flags" -o "$full/noita-shock-plus-linux" .)
-
+mod="$out/noita_shock_plus"
+mkdir -p dist "$mod"
+cp -r mod/. "$mod"
+cp README.md LICENSE "$mod"
+cp "$dll" "$mod/pollnet.dll"
+sed "s/^local VERSION = \"dev\"/local VERSION = \"$version\"/" mod/init.lua > "$mod/init.lua"
 dist=$PWD/dist
-(cd "$out/full" && zip -qr - noita_shock_plus) > "$dist/noita_shock_plus.zip"
-(cd "$out/workshop" && zip -qr - noita_shock_plus) > "$dist/noita_shock_plus_workshop.zip"
+(cd "$out" && zip -qr - noita_shock_plus) > "$dist/noita_shock_plus.zip"
+rm -rf "$out"
+echo "dist/noita_shock_plus.zip"

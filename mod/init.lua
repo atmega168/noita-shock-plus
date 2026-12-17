@@ -1,50 +1,85 @@
 -- Noita Shock Plus
 -- Based on Noita Shock Mod by caesarakalaeii, https://github.com/caesarakalaeii/noita_shock_mod
 --
--- The mod tells the program what happens by creating persistent flags, which Noita keeps as
--- files. The names are described in program/flags.go.
+-- The mod sends damage, fire and death to ShockBridge (https://github.com/atmega168/ShockBridge)
+-- over a local WebSocket. ShockBridge holds the accounts, devices and limits and plays the cues.
+-- The mod uses three cue slots there, starting at the one set in Mod Settings:
+--   first      hits: one step, stretched to the length of the hit, played with the hit's strength
+--   first + 1  fire: repeats while the player burns
+--   first + 2  death
+-- A slot locked in the ShockBridge app keeps its own cue; the mod still plays it.
 
 dofile_once("data/scripts/lib/utilities.lua")
 
 local MOD = "noita_shock_plus"
-local FILES = "mods/" .. MOD .. "/files/"
+local FOLDER = "mods/" .. MOD .. "/"
+local FILES = FOLDER .. "files/"
+local VERSION = "dev" -- set by build.sh
 
-local HIT_MS = 2000 -- length of a hit that takes all health
-local HIT_SLOTS = 8 -- hits the program has not read yet
-local BEAT_FRAMES = 10 -- the heartbeat changes this often
+local pollnet = dofile_once(FILES .. "pollnet.lua")
+local Bridge = dofile_once(FILES .. "bridge.lua")
+
+local HIT_MS = 2000 -- length of a hit that takes all health, before the longest hit limit
+local MAX_HIT_AGE_MS = 5000 -- a hit that waited this long is dropped instead of arriving late
+local BURN_HIT_MS = 100 -- smaller hits count as burn damage while burning
 local RESUME_FRAMES = 90 -- the stop key has to rest this long before shocks can be turned on
 local REPEAT_FRAMES = 60 -- another Shift + key right after turning shocks on is ignored
-local STATUS_FRAMES = 240 -- how long the stop and resume messages are shown
-local BURN_HIT_MS = 100 -- smaller hits count as burn damage while burning
+local STATUS_FRAMES = 240 -- how long messages are shown
 local KEY_LSHIFT = 225
 local KEY_RSHIFT = 229
 
-local OPERATIONS = { shock = 0, vibrate = 1, beep = 2 }
+local PRIORITY = { fire = 3, hit = 5, death = 9 } -- a higher priority cue replaces a lower one
+local MODE = { shock = "S", vibrate = "V", beep = "B" }
 
 local settings = {}
-local config_flag = nil
+local slots_written = nil -- the slot settings that were last sent
 local frames = 0
-
-local beat, beat_flag = 0, nil
-local hit_slot, hit_flags = 0, {}
 
 local old_hp = nil
 local player_lost = true
 local player_dead = true -- no death shock until a living player has been seen
 
-local stopped = HasFlagPersistent("nsp_estop") -- an emergency stop stays on, even after a restart
+local stopped = ModSettingGet(MOD .. ".stopped") == true -- an emergency stop stays on, even after a restart
 local quiet_frames = 1000
 local resumed_frames = 1000
-local status_frames = 1000
+
+local pending = nil -- the hit that waits for the pause after the previous one
+local hit_until, next_hit_at = 0, 0 -- times in ms
+local fire_sent = false
+
+local status = { text = nil, color = nil, frames = 1000 }
+local remind_at = nil -- when to say that ShockBridge is not running
+local last_logged = nil
 
 local gui = nil
-local shock_active, vibrate_active = false, false
-local expected = { shock = 0, vibrate = 0, free = 0 } -- frame numbers, see ExpectHit
 local shock_icon, vibrate_icon, vignette = 0, 0, 0
 
 local key_names = {}
 for name, code in (ModTextFileGetContent("data/scripts/debug/keycodes.lua") or ""):gmatch("Key_(%S+)%s*=%s*(%d+)") do
 	key_names[tonumber(code)] = name:upper()
+end
+
+local function Now()
+	if GameGetRealWorldTimeSinceStarted ~= nil then
+		return GameGetRealWorldTimeSinceStarted() * 1000
+	end
+	return frames * 1000 / 60
+end
+
+local function Show(text, color)
+	status.text, status.color, status.frames = text, color, 0
+end
+
+local RED = { 1, 0.3, 0.3 }
+local GREEN = { 0.4, 1, 0.4 }
+local YELLOW = { 1, 0.85, 0.3 }
+
+local function Log(text)
+	print("Noita Shock Plus: " .. text)
+	if text ~= last_logged or status.frames >= STATUS_FRAMES then
+		last_logged = text
+		Show(text, YELLOW)
+	end
 end
 
 -------------------------------------------------------------------------------
@@ -62,164 +97,191 @@ local function Whole(id, default)
 	return math.floor((tonumber(Setting(id, default)) or default) + 0.5)
 end
 
-local function Bit(value)
-	return value and 1 or 0
+local function Clamp(v, lo, hi)
+	return math.max(lo, math.min(hi, v))
+end
+
+local function Trim(s)
+	return (tostring(s):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- "1,2" are device numbers, anything else is the name of a device group in ShockBridge
+local function Targets(text)
+	text = Trim(text)
+	if text:match("^[%d,%s]+$") then
+		return "D" .. text:gsub("%s", "")
+	end
+	return "G" .. Bridge.quote(text)
 end
 
 local function ReadSettings()
+	settings.url = Trim(Setting("bridge_url", "ws://127.0.0.1:47170"))
+	settings.targets = Targets(Setting("devices", "all"))
+	settings.slot = Clamp(Whole("first_slot", 1), 1, 9997)
+	settings.strongest = Clamp(Whole("strongest", 100), 1, 100)
 	settings.estop_key = Whole("estop_key", 65)
 	settings.late = Setting("late", false)
+	settings.operation = MODE[Setting("operation", "shock")] and Setting("operation", "shock") or "shock"
+	settings.min_ms = Whole("min_ms", 300)
+	settings.max_ms = math.max(settings.min_ms, Whole("max_ms", 2000))
+	settings.cooldown_ms = Whole("cooldown_ms", 1000)
+	settings.fire = Setting("fire", true)
+	settings.fire_shock = Clamp(Whole("fire_shock", 5), 1, 100)
 	settings.death = Setting("death", true)
 	settings.death_ms = Whole("death_ms", 1000)
 	settings.icons = Setting("icons", true)
 	settings.preview = Setting("preview", false)
-	settings.output_on = Setting("use_page", true) and (Setting("pishock", false) or Setting("openshock", false))
-	settings.operation = Setting("operation", "shock")
-	settings.fire = Setting("fire", true)
-	settings.max_ms = Whole("max_ms", 2000)
-	settings.cooldown_ms = Whole("cooldown_ms", 1000)
 	settings.vignette = Setting("vignette", false)
 	settings.vignette_strength = Whole("vignette_strength", 60) / 100
-
-	local flag = "nsp_cfg_" .. table.concat({
-		Bit(Setting("use_page", true)),
-		Bit(Setting("pishock", false)), Whole("pishock_max", 25),
-		Bit(Setting("openshock", false)), Whole("openshock_max", 25),
-		OPERATIONS[Setting("operation", "shock")] or 0,
-		Bit(Setting("fire", true)), Whole("fire_shock", 5),
-		Whole("max_ms", 2000), Whole("cooldown_ms", 1000),
-	}, "_")
-	if flag == config_flag then
-		return
-	end
-	-- the name is remembered, so that one from an earlier session can be removed
-	local old = config_flag or ModSettingGet(MOD .. ".config_flag")
-	RemoveFlagPersistent(flag)
-	AddFlagPersistent(flag)
-	if old ~= nil and old ~= flag then
-		RemoveFlagPersistent(old)
-	end
-	config_flag = flag
-	ModSettingSet(MOD .. ".config_flag", flag)
 end
 
 -------------------------------------------------------------------------------
--- Talking to the program
+-- ShockBridge
 
--- If this stops changing, the program knows that Noita has frozen, crashed or closed.
-local function Heartbeat(burning)
-	local flag_end = "_" .. Bit(burning)
-	local changed = beat_flag ~= nil and beat_flag:sub(-2) ~= flag_end
-	if beat_flag ~= nil and not changed and frames % BEAT_FRAMES ~= 0 then
+local bridge = nil
+local load_error = nil
+
+local function Slot(name)
+	if name == "hit" then
+		return settings.slot
+	elseif name == "fire" then
+		return settings.slot + 1
+	end
+	return settings.slot + 2
+end
+
+-- The cues the mod writes into its slots. Levels are percent of each device's limit.
+local function SlotCues()
+	local mode = MODE[settings.operation]
+	-- fire: 300 ms shock, then 200 ms vibration, every 500 ms
+	local fire_shock = settings.operation == "shock" and ("S" .. settings.fire_shock) or "~"
+	return {
+		{ name = "hit", body = mode .. "100", cycle = 1000, loops = 1, title = "Noita Shock Plus: hit" },
+		{ name = "fire", body = fire_shock .. "@3 V20@2", cycle = 500, loops = 0, title = "Noita Shock Plus: fire" },
+		{ name = "death", body = mode .. "100", cycle = 1000, loops = 1, title = "Noita Shock Plus: death" },
+	}
+end
+
+local function WriteSlots()
+	local key = settings.slot .. "|" .. settings.operation .. "|" .. settings.fire_shock
+	if key == slots_written or bridge == nil or not bridge.ready then
 		return
 	end
-	local old = beat_flag
-	beat = beat % 9 + 1
-	beat_flag = "nsp_alive_" .. beat .. flag_end
-	AddFlagPersistent(beat_flag)
-	if old ~= nil then
-		RemoveFlagPersistent(old)
+	slots_written = key
+	for _, cue in ipairs(SlotCues()) do
+		local slot = Slot(cue.name)
+		bridge:send(string.format("SW S%d B%s T%d L%d W%s", slot, Bridge.quote(cue.body), cue.cycle, cue.loops,
+			Bridge.quote(cue.title)), function(ok, code)
+			if not ok and code == 15 then
+				print("Noita Shock Plus: slot " .. slot .. " is locked in ShockBridge, its own cue is used")
+				return true
+			end
+		end)
 	end
 end
 
--- The folder with the flags. Only known if unsafe mods are allowed. This is also right in Proton.
-local flag_folder = nil
-if type(io) == "table" and type(os) == "table" and os.getenv ~= nil then
-	local user = os.getenv("USERPROFILE")
-	if user ~= nil then
-		flag_folder = user .. "\\AppData\\LocalLow\\Nolla_Games_Noita\\save00\\persistent\\flags\\"
+-- Play starts a slot on the devices from Mod Settings.
+-- intensity is percent of the slot's levels; ms stretches one cycle of the cue to that length.
+local function Play(name, intensity, ms)
+	local line = string.format("PL S%d %s I%d K%d", Slot(name), settings.targets, Clamp(intensity, 0, 100), PRIORITY[name])
+	if ms ~= nil then
+		line = line .. " L1 R" .. Bridge.number(Clamp(1000 / ms, 0.01, 100))
+	else
+		line = line .. " L0"
 	end
+	return bridge:send(line)
 end
 
--- HasFlagPersistent may not notice a flag that the program has created, so look at the file.
-local function ProgramFlag(name)
-	if flag_folder ~= nil then
-		local file = io.open(flag_folder .. name, "rb")
-		if file ~= nil then
-			file:close()
-			return true
-		end
-		return false
+local function StopFire()
+	if fire_sent and bridge ~= nil then
+		bridge:send("PS S" .. Slot("fire"))
 	end
-	return HasFlagPersistent(name)
+	fire_sent = false
 end
 
--- Safe mode cannot read files. There the icons show what the program should be doing.
-local function ExpectHit(ms, burning)
-	if flag_folder ~= nil or not settings.output_on or expected[settings.operation] == nil then
+local function StartBridge()
+	local ok, err = pollnet.load(FOLDER .. "pollnet.dll")
+	if not ok then
+		load_error = err
+		print("Noita Shock Plus: cannot load pollnet.dll: " .. tostring(err))
 		return
 	end
-	if burning and settings.fire and ms < BURN_HIT_MS then
-		return
-	end
-	local start = math.max(frames, expected.free)
-	local stop = start + math.ceil(math.min(ms, settings.max_ms) * 0.06)
-	expected[settings.operation] = stop
-	expected.start = start
-	expected.free = stop + math.ceil(settings.cooldown_ms * 0.06)
+	bridge = Bridge.new({
+		open = pollnet.open_ws,
+		log = Log,
+		on_ready = function()
+			bridge:send("BH W" .. Bridge.quote("Noita Shock Plus") .. " X" .. Bridge.quote(VERSION))
+			slots_written = nil
+			fire_sent = false
+			WriteSlots()
+			if not stopped then
+				Show("Connected to ShockBridge", GREEN)
+			end
+		end,
+		on_lost = function()
+			fire_sent = false
+			Show("Lost the connection to ShockBridge", RED)
+		end,
+	})
 end
 
-local function Expected(name, burning)
-	if flag_folder ~= nil then
-		return false
+-------------------------------------------------------------------------------
+-- Hits
+
+local function Strength(hp, hp_max)
+	local percent = math.floor(100 * hp / hp_max)
+	local strength = 100 - percent
+	if settings.late then
+		strength = percent <= 5 and 100 or math.floor(400 / percent)
 	end
-	if frames < expected[name] and frames >= (expected.start or 0) then
-		return true
-	end
-	local hit_running = frames < math.max(expected.shock, expected.vibrate) and frames >= (expected.start or 0)
-	if burning and settings.fire and settings.output_on and settings.operation ~= "beep" and not hit_running then
-		return (frames % 30 < 18) == (name == "shock") and not (name == "shock" and settings.operation ~= "shock")
-	end
-	return false
+	return Clamp(strength, 1, 100)
 end
 
--- strength is 1-100, the program scales it to the limit of each output
-local function SendHit(strength, ms, burning)
+-- strength is 1-100 and becomes a share of "Strongest hit"
+local function AddHit(strength, ms, burning)
 	if stopped then
 		return
 	end
-	ExpectHit(ms, burning)
-	hit_slot = hit_slot % HIT_SLOTS + 1
-	if hit_flags[hit_slot] ~= nil then
-		RemoveFlagPersistent(hit_flags[hit_slot]) -- still there if the program is not running
+	if burning and settings.fire and settings.operation ~= "beep" and ms < BURN_HIT_MS then
+		return -- burn damage, the fire cue covers it
 	end
-	local flag = "nsp_hit_" .. hit_slot .. "_" .. strength .. "_" .. ms
-	hit_flags[hit_slot] = flag
-	AddFlagPersistent(flag)
-end
-
-local function ForgetHits()
-	for slot, flag in pairs(hit_flags) do
-		RemoveFlagPersistent(flag)
-		hit_flags[slot] = nil
-	end
-end
-
--- Mods can only start programs if the player has allowed unsafe mods.
-local function StartProgram()
-	if type(require) ~= "function" or not Setting("autostart", true) then
+	local now = Now()
+	if pending == nil then
+		pending = { strength = strength, ms = ms, at = now }
 		return
 	end
-	local path = "mods\\" .. MOD .. "\\noita-shock-plus.exe"
-	local file = io.open(path, "rb")
-	if file == nil then
-		print("Noita Shock Plus: " .. path .. " not found, start the program yourself")
+	-- hits during the pause after a hit merge into the strongest one
+	pending.strength = math.max(pending.strength, strength)
+	pending.ms = math.max(pending.ms, ms)
+	pending.at = now
+end
+
+local function SendHits(now)
+	if pending ~= nil and now - pending.at > MAX_HIT_AGE_MS then
+		pending = nil
+	end
+	if pending == nil or now < next_hit_at or bridge == nil or not bridge.ready then
 		return
 	end
-	file:close()
-	local ok, err = pcall(function()
-		local ffi = require("ffi")
-		pcall(ffi.cdef, "unsigned int __stdcall WinExec(const char* command, unsigned int show);")
-		pcall(ffi.cdef, "unsigned int __stdcall GetCurrentProcessId(void);")
-		-- the program watches this process and quits when Noita does
-		local command = '"' .. path .. '" -auto -pid ' .. string.format("%d", tonumber(ffi.C.GetCurrentProcessId()))
-		-- 0 = hidden. It returns at once. A second copy notices the first one and quits.
-		local result = ffi.C.WinExec(command, 0)
-		if result <= 31 then
-			error("WinExec returned " .. tostring(result))
-		end
-	end)
-	print("Noita Shock Plus: " .. (ok and "program started" or ("could not start the program: " .. tostring(err))))
+	local ms = Clamp(pending.ms, settings.min_ms, settings.max_ms)
+	local intensity = math.max(1, math.floor(pending.strength * settings.strongest / 100 + 0.5))
+	pending = nil
+	if Play("hit", intensity, ms) then
+		fire_sent = false -- the hit replaces the fire cue, it starts again afterwards
+		hit_until = now + ms
+		next_hit_at = hit_until + settings.cooldown_ms
+	end
+end
+
+local function UpdateFire(now, burning)
+	local want = burning and settings.fire and settings.operation ~= "beep" and not stopped
+		and bridge ~= nil and bridge.ready and now >= hit_until and pending == nil
+	if want and not fire_sent then
+		-- sent once per burn; if it ends by itself (dose limit, error) it is not repeated
+		fire_sent = Play("fire", 100, nil)
+	elseif not want then
+		StopFire()
+	end
 end
 
 -------------------------------------------------------------------------------
@@ -227,28 +289,40 @@ end
 
 -- The key always stops at once. Only Shift + key resumes, and only when the key has been left
 -- alone for a while, so hammering it is safe even with Shift held.
+local function StopText()
+	local key = settings.estop_key
+	return "SHOCKS STOPPED - Shift + " .. (key_names[key] or ("key " .. key)) .. " to turn them back on"
+end
+
 local function CheckEmergencyStop()
 	quiet_frames = quiet_frames + 1
 	resumed_frames = resumed_frames + 1
-	status_frames = status_frames + 1
 	if not InputIsKeyJustDown(settings.estop_key) then
 		return
 	end
 	local rested = quiet_frames > RESUME_FRAMES
 	quiet_frames = 0
 	local shift = InputIsKeyDown(KEY_LSHIFT) or InputIsKeyDown(KEY_RSHIFT)
-	status_frames = 0 -- any press shows the current state again
 	if stopped then
 		if shift and rested then
 			stopped = false
 			resumed_frames = 0
-			RemoveFlagPersistent("nsp_estop")
+			ModSettingSet(MOD .. ".stopped", false)
 		end
 	elseif not (shift and resumed_frames < REPEAT_FRAMES) then
 		stopped = true
-		AddFlagPersistent("nsp_estop")
-		ForgetHits()
-		expected = { shock = 0, vibrate = 0, free = 0 }
+		ModSettingSet(MOD .. ".stopped", true)
+		pending = nil
+		fire_sent = false
+		if bridge ~= nil then
+			bridge:send("XX") -- stops every cue on every device; devices stay armed
+		end
+	end
+	-- any press shows the current state again
+	if stopped then
+		Show(StopText(), RED)
+	else
+		Show("SHOCKS ARE ON", GREEN)
 	end
 end
 
@@ -268,14 +342,16 @@ local function DrawImage(id, x, y, name, alpha, scale_x, scale_y)
 end
 
 -- Drawn every frame from the current state, so nothing can queue up or lag behind.
-local function DrawDisplay(burning)
-	-- the program creates these flags while a command that was accepted is running
-	if frames % 3 == 0 then
-		shock_active = ProgramFlag("nsp_fx_shock")
-		vibrate_active = ProgramFlag("nsp_fx_vibrate")
+local function DrawDisplay()
+	local shock, vibrate = settings.preview, settings.preview
+	if not stopped and bridge ~= nil then
+		local hit = bridge:playing(Slot("hit")) or bridge:playing(Slot("death"))
+		local fire_shocking = frames % 30 < 18 -- follows the 300 ms / 200 ms fire cue
+		local fire = bridge:playing(Slot("fire"))
+		shock = shock or (hit and settings.operation == "shock")
+			or (fire and fire_shocking and settings.operation == "shock")
+		vibrate = vibrate or (hit and settings.operation == "vibrate") or (fire and not fire_shocking)
 	end
-	local shock = settings.preview or not stopped and (shock_active or Expected("shock", burning))
-	local vibrate = settings.preview or not stopped and (vibrate_active or Expected("vibrate", burning))
 	shock_icon = Approach(shock_icon, shock, 0.5, 0.1)
 	vibrate_icon = Approach(vibrate_icon, vibrate, 0.5, 0.1)
 	-- slow to fade, so that the fire shocks glow instead of flashing
@@ -301,33 +377,17 @@ local function DrawDisplay(burning)
 		end
 	end
 
-	if status_frames >= STATUS_FRAMES then
+	status.frames = status.frames + 1
+	if status.text == nil or status.frames >= STATUS_FRAMES then
 		return
 	end
-	local text
-	if stopped then
-		local key = settings.estop_key
-		text = "SHOCKS STOPPED - Shift + " .. (key_names[key] or ("key " .. key)) .. " to turn them back on"
-		GuiColorSetForNextWidget(gui, 1, 0.3, 0.3, 1)
-	else
-		text = "SHOCKS ARE ON"
-		GuiColorSetForNextWidget(gui, 0.4, 1, 0.4, 1)
-	end
-	local text_width = GuiGetTextDimensions(gui, text)
-	GuiText(gui, (width - text_width) / 2, 40, text)
+	GuiColorSetForNextWidget(gui, status.color[1], status.color[2], status.color[3], 1)
+	local text_width = GuiGetTextDimensions(gui, status.text)
+	GuiText(gui, (width - text_width) / 2, 40, status.text)
 end
 
 -------------------------------------------------------------------------------
 -- Damage
-
-local function Strength(hp, hp_max)
-	local percent = math.floor(100 * hp / hp_max)
-	local strength = 100 - percent
-	if settings.late then
-		strength = percent <= 5 and 100 or math.floor(400 / percent)
-	end
-	return math.max(1, math.min(100, strength))
-end
 
 -- Returns whether the player is burning.
 local function WatchPlayer()
@@ -345,7 +405,7 @@ local function WatchPlayer()
 	local hp_max = math.max(1, math.floor(ComponentGetValue2(damage_model, "max_hp") * 25))
 	local burning = ComponentGetValue2(damage_model, "mIsOnFire") == true
 	if old_hp ~= nil and hp < old_hp then
-		SendHit(Strength(hp, hp_max), math.max(1, math.floor(HIT_MS * (old_hp - hp) / hp_max)), burning)
+		AddHit(Strength(hp, hp_max), math.max(1, math.floor(HIT_MS * (old_hp - hp) / hp_max)), burning)
 	end
 	old_hp = hp
 	return burning
@@ -355,10 +415,36 @@ local function Frame(burning)
 	frames = frames + 1
 	if frames % 30 == 1 then
 		ReadSettings()
+		if bridge ~= nil then
+			bridge:set_url(settings.url)
+			WriteSlots()
+		end
 	end
+	local now = Now()
 	CheckEmergencyStop()
-	Heartbeat(burning and not stopped)
-	DrawDisplay(burning)
+	if bridge ~= nil then
+		bridge:update(now)
+		SendHits(now)
+		UpdateFire(now, burning)
+		if remind_at ~= nil and now >= remind_at then
+			remind_at = nil
+			if not bridge.ready and not stopped then
+				Show("ShockBridge is not running. Start it to send shocks.", YELLOW)
+			end
+		end
+	end
+	DrawDisplay()
+end
+
+-- The reminder at the start of a run: emergency stop first, then the connection.
+local function StartMessage()
+	if stopped then
+		Show(StopText(), RED)
+	elseif load_error ~= nil then
+		Show("Noita Shock Plus needs unsafe mods: allow them in the Mods menu", RED)
+	elseif bridge ~= nil then
+		remind_at = Now() + 2000 -- gives the first connection a moment
+	end
 end
 
 -------------------------------------------------------------------------------
@@ -366,14 +452,15 @@ end
 
 function OnModPostInit()
 	ReadSettings()
-	StartProgram()
+	StartBridge()
+	if bridge ~= nil then
+		bridge:set_url(settings.url)
+	end
 end
 
 function OnPlayerSpawned()
 	old_hp = nil
-	if stopped then
-		status_frames = 0 -- a reminder at the start of every run
-	end
+	StartMessage()
 end
 
 function OnWorldPostUpdate()
@@ -396,7 +483,13 @@ function OnPlayerDied(player_entity)
 		end
 	end
 	player_dead = true
-	if settings.death then
-		SendHit(100, settings.death_ms, false)
+	pending = nil
+	if settings.death and not stopped and bridge ~= nil then
+		local ms = Clamp(settings.death_ms, settings.min_ms, settings.max_ms)
+		if Play("death", settings.strongest, ms) then
+			fire_sent = false
+			hit_until = Now() + ms
+			next_hit_at = hit_until + settings.cooldown_ms
+		end
 	end
 end
