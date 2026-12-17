@@ -137,3 +137,26 @@ func TestSettingsPageOverridesConfig(t *testing.T) {
 		t.Fatal("typo accepted")
 	}
 }
+
+// PiShock's legacy API runs every command for at least a second. The fire pattern stretches to
+// fit instead of sending commands faster than they can run.
+func TestFireStretchesForLongMinimum(t *testing.T) {
+	now := time.Unix(1000, 0)
+	e := &Engine{cfg: defaultConfig(), maxIntensity: 25, minMs: 1000, maxMs: 15000}
+	var last time.Time
+	for end := now.Add(10 * time.Second); now.Before(end); now = now.Add(tick) {
+		if c := e.Tick(now, Input{Burning: true}); c != nil {
+			if !last.IsZero() && now.Sub(last) < time.Second {
+				t.Fatalf("%v sent %v after the previous one", *c, now.Sub(last))
+			}
+			if c.Ms != 1000 {
+				t.Fatalf("got %v", *c)
+			}
+			last = now
+			e.Sent(c, false, true, false, now)
+		}
+	}
+	if last.IsZero() {
+		t.Fatal("nothing sent")
+	}
+}

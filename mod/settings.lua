@@ -74,11 +74,11 @@ mod_settings = {
 		scope = MOD_SETTING_SCOPE_RUNTIME,
 	},
 	toggle("use_page", "Use the settings on this page", "Off: the program takes outputs, limits and effects from config.json instead.\nThe stop key and the display options always come from this page.", true),
-	group("pishock", "PiShock", "Put the API key and shocker ID in config.json", {
+	group("pishock", "PiShock", "Set up the account and devices in the Noita Shock Plus program", {
 		toggle("pishock", "Send to PiShock", "Needs a PiShock with V3 firmware", false),
 		slider("pishock_max", "Strongest shock", "Reached at very low health and on death", 25, 1, 100, " $0%"),
 	}),
-	group("openshock", "OpenShock", "Put the API token and shocker IDs in config.json", {
+	group("openshock", "OpenShock", "Set up the account and devices in the Noita Shock Plus program", {
 		toggle("openshock", "Send to OpenShock", "Works with openshock.app and your own server", false),
 		slider("openshock_max", "Strongest shock", "Reached at very low health and on death", 25, 1, 100, " $0%"),
 	}),
@@ -102,7 +102,6 @@ mod_settings = {
 		toggle("vignette", "White vignette", "The edges of the screen turn white during a shock", false),
 		slider("vignette_strength", "Vignette strength", "", 60, 10, 100, " $0%"),
 	}),
-	toggle("autostart", "Start the program with the game", "Only in the GitHub version, with unsafe mods allowed", true),
 }
 
 function ModSettingsUpdate(init_scope)

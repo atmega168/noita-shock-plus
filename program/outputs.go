@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -66,45 +66,102 @@ func post(ctx context.Context, addr, header, key string, body any, reasons map[i
 	return &refusedError{resp.StatusCode, reason}
 }
 
-// PiShock, V3 API: https://api.pishock.com/swagger
+// PiShock, legacy API: https://docs.pishock.com/pishock/api-documentation/pishock-legacy-api-documentation.html
+// Each shocker is reached through a share code. Durations are whole seconds, 1 to 15.
 type PiShock struct {
-	key  string
-	urls []string
+	url, username, key string
+	codes              []string
+}
+
+// piShockLegacyURL is the default server. Old config files have the V3 address, which is replaced.
+const piShockLegacyURL = "https://do.pishock.com"
+
+func piShockBase(c *Config) string {
+	u := strings.TrimRight(strings.TrimSpace(c.PiShock.URL), "/")
+	if u == "" || strings.Contains(u, "api.pishock.com") {
+		return piShockLegacyURL
+	}
+	return u
 }
 
 func newPiShock(c *Config) *PiShock {
-	base := strings.TrimRight(c.PiShock.URL, "/") + "/Shockers/"
-	p := &PiShock{key: c.PiShock.APIKey}
-	for _, id := range c.PiShock.ShockerIDs {
-		p.urls = append(p.urls, base+"OperateById/"+url.PathEscape(strings.TrimSpace(id)))
-	}
+	p := &PiShock{url: piShockBase(c) + "/api/apioperate", username: strings.TrimSpace(c.PiShock.Username), key: strings.TrimSpace(c.PiShock.APIKey)}
 	for _, code := range c.PiShock.ShareCodes {
-		p.urls = append(p.urls, base+"OperateByShare/"+url.PathEscape(strings.TrimSpace(code)))
+		if code = strings.TrimSpace(code); code != "" {
+			p.codes = append(p.codes, code)
+		}
 	}
 	return p
 }
 
 func (p *PiShock) Name() string { return "PiShock" }
 
+// piShockSeconds turns milliseconds into the whole seconds the legacy API takes.
+func piShockSeconds(ms int) int { return clamp((ms+999)/1000, 1, 15) }
+
+// piShockReplies are the documented answers. All come with HTTP 200.
+var piShockReplies = map[string]bool{ // true: the command certainly did not run
+	"Operation Succeeded.":                                       false,
+	"This code doesn’t exist.":                                   true,
+	"This code doesn't exist.":                                   true,
+	"Not Authorized.":                                            true,
+	"Shocker is Paused, unable to send command.":                 true,
+	"Device currently not connected.":                            true,
+	"This share code has already been used by somebody else.":    true,
+	"Unknown Op, use 0 for shock, 1 for vibrate and 2 for beep.": true,
+}
+
 func (p *PiShock) Send(ctx context.Context, c *Command) error {
-	body := map[string]any{"Operation": operations[c.Op], "Intensity": c.Intensity, "Duration": c.Ms}
-	results := make(chan error, len(p.urls))
-	for _, u := range p.urls {
+	if c.Op == "stop" {
+		return nil // the legacy API has no stop
+	}
+	body := map[string]any{
+		"Username": p.username, "Apikey": p.key, "Name": "Noita Shock Plus",
+		"Op": operations[c.Op], "Duration": piShockSeconds(c.Ms),
+	}
+	if c.Op != "beep" {
+		body["Intensity"] = c.Intensity
+	}
+	results := make(chan error, len(p.codes))
+	for _, code := range p.codes {
 		go func() {
-			results <- post(ctx, u, "X-PiShock-Api-Key", p.key, body, map[int]string{
-				401: "API key not accepted",
-				403: "API key is not allowed to do this",
-				404: "shocker ID or share code not found",
-				405: "this operation is disabled for the shocker or share",
-				406: "the PiShock is not running V3 firmware, update it on pishock.com",
-				410: "the share is locked",
-				412: "intensity is above the limit set on pishock.com",
-				416: "duration is outside the limits set on pishock.com",
-				503: "the shocker or share is paused",
-			})
+			b := maps.Clone(body)
+			b["Code"] = code
+			results <- piShockPost(ctx, p.url, b)
 		}()
 	}
-	return worst(results, len(p.urls))
+	return worst(results, len(p.codes))
+}
+
+func piShockPost(ctx context.Context, addr string, body map[string]any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, addr, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	text, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	reply := strings.TrimSpace(string(text))
+	if resp.StatusCode/100 != 2 {
+		return &refusedError{resp.StatusCode, reply[:min(len(reply), 300)]}
+	}
+	if reply == "Operation Succeeded." {
+		return nil
+	}
+	refused, known := piShockReplies[reply]
+	if refused || !known && (strings.HasPrefix(reply, "Intensity must be") || strings.HasPrefix(reply, "Duration must be")) {
+		return &refusedError{resp.StatusCode, reply}
+	}
+	return errors.New(reply[:min(len(reply), 300)])
 }
 
 // worst waits for all results. If any shocker may have run the command, the result must not
