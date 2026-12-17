@@ -12,7 +12,7 @@ Your keys stay in ShockBridge and never touch the mod folder, so they never show
 
 ## Install
 
-1. Download ShockBridge from its [releases page](https://github.com/atmega168/ShockBridge/releases) and set it up: add your account, add your devices with their limits, and arm them. See the ShockBridge README.
+1. Download ShockBridge from its [releases page](https://github.com/atmega168/ShockBridge/releases) and set it up: add your account and your devices with their limits, then arm the devices. Devices start disarmed; the command-line version arms them at start with `-arm all` (or `-arm 1,2`). See the ShockBridge README.
 2. In ShockBridge, put the devices you want to use in a group named `all`, or note their numbers.
 3. Download `noita_shock_plus.zip` from the [releases page](https://github.com/atmega168/noita-shock-plus/releases) and unzip it into Noita's `mods` folder. The folder must keep the name `noita_shock_plus`.
 4. In Noita's Mods menu, allow unsafe mods and enable Noita Shock Plus. Unsafe mods have full access to your computer, so only enable ones you trust. This one needs it for its connection to ShockBridge.
