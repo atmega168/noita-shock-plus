@@ -14,9 +14,9 @@ type Config struct {
 	PiShock struct {
 		Enabled      bool     `json:"enabled"`
 		MaxIntensity int      `json:"max_intensity"`
-		Username     string   `json:"username"` // only to look up devices
-		APIKey       string   `json:"api_key"`
-		ShockerIDs   []string `json:"shocker_ids"`
+		Username     string   `json:"username"`              // only to look up devices
+		APIKey       string   `json:"api_key,omitempty"`     // kept in the system keyring, see secrets.go
+		ShockerIDs   []string `json:"shocker_ids,omitempty"` // V3 IDs, not used by the legacy API; older files have them
 		ShareCodes   []string `json:"share_codes"`
 		URL          string   `json:"api_url"`
 		// Names maps shocker IDs and share codes to the names shown in the window.
@@ -25,7 +25,7 @@ type Config struct {
 	OpenShock struct {
 		Enabled      bool              `json:"enabled"`
 		MaxIntensity int               `json:"max_intensity"`
-		Token        string            `json:"api_token"`
+		Token        string            `json:"api_token,omitempty"`
 		ShockerIDs   []string          `json:"shocker_ids"`
 		URL          string            `json:"api_url"`
 		Names        map[string]string `json:"names,omitempty"`
@@ -47,9 +47,8 @@ type Config struct {
 func defaultConfig() *Config {
 	c := &Config{Operation: "shock", MaxDurationMs: 2000, CooldownMs: 1000}
 	c.PiShock.MaxIntensity = 25
-	c.PiShock.ShockerIDs = []string{}
 	c.PiShock.ShareCodes = []string{}
-	c.PiShock.URL = "https://api.pishock.com"
+	c.PiShock.URL = piShockLegacyURL
 	c.OpenShock.MaxIntensity = 25
 	c.OpenShock.ShockerIDs = []string{}
 	c.OpenShock.URL = "https://api.openshock.app"
@@ -152,21 +151,21 @@ func (c *Config) withGame(v []int) *Config {
 }
 
 func (c *Config) piShockReady() error {
-	if strings.TrimSpace(c.PiShock.APIKey) == "" {
-		return errors.New("api_key is missing in config.json")
+	if strings.TrimSpace(c.PiShock.Username) == "" || strings.TrimSpace(c.PiShock.APIKey) == "" {
+		return errors.New("enter the PiShock username and API key")
 	}
-	if len(c.PiShock.ShockerIDs)+len(c.PiShock.ShareCodes) == 0 {
-		return errors.New("add a shocker ID or share code in config.json")
+	if len(c.PiShock.ShareCodes) == 0 {
+		return errors.New("add a PiShock share code")
 	}
 	return nil
 }
 
 func (c *Config) openShockReady() error {
 	if strings.TrimSpace(c.OpenShock.Token) == "" {
-		return errors.New("api_token is missing in config.json")
+		return errors.New("enter the OpenShock API token")
 	}
 	if len(c.OpenShock.ShockerIDs) == 0 {
-		return errors.New("add a shocker ID in config.json")
+		return errors.New("select an OpenShock device")
 	}
 	return nil
 }

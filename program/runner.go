@@ -133,7 +133,7 @@ func (r *Runner) configure(cfg *Config) {
 }
 
 func piShockRunner(fx *Effects) *Runner {
-	return newRunner("PiShock", 16, 15000, false, fx,
+	return newRunner("PiShock", 1000, 15000, false, fx, // the legacy API takes whole seconds
 		func(c *Config) bool { return c.PiShock.Enabled },
 		func(c *Config) (Output, int, error) { return newPiShock(c), c.PiShock.MaxIntensity, c.piShockReady() })
 }

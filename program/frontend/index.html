@@ -34,7 +34,8 @@
   .group { margin: 8px 0 4px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
   .device { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
   .device small { color: var(--muted); }
-  .links button { padding: 2px 8px; font-size: 12px; }
+  .links button, button.remove { padding: 2px 8px; font-size: 12px; }
+  button.remove { margin-left: auto; }
   #log { margin: 0; font: 12px/1.5 ui-monospace, Consolas, monospace; color: var(--muted); white-space: pre-wrap; }
 </style>
 </head>
@@ -46,14 +47,15 @@
     <h2>PiShock</h2>
     <label class="field">Username <input id="pishockUsername" type="text" autocomplete="off" spellcheck="false"></label>
     <label class="field">API key <input id="pishockKey" type="password" autocomplete="off" title="From the Account page on pishock.com"></label>
-    <div class="row"><button data-find="pishock">Find devices</button><span class="msg" id="msg-pishock"></span></div>
+    <label class="field">Share code <input id="shareCode" type="text" autocomplete="off" spellcheck="false" title="Create one for each shocker on pishock.com under Share"></label>
+    <div class="row"><button id="addShare">Add device</button><span class="msg" id="msg-pishock"></span></div>
   </div>
 
   <div class="card">
     <h2>OpenShock</h2>
     <label class="field">API token <input id="openshockToken" type="password" autocomplete="off" title="Created under API Tokens on openshock.app"></label>
     <label class="field">Server <input id="openshockUrl" type="text" spellcheck="false" title="Change only for a self-hosted server"></label>
-    <div class="row"><button data-find="openshock">Find devices</button><span class="msg" id="msg-openshock"></span></div>
+    <div class="row"><button id="findOpenShock">Find devices</button><span class="msg" id="msg-openshock"></span></div>
   </div>
 
   <div class="card">
@@ -113,7 +115,7 @@ function render() {
   const box = $("devices");
   box.replaceChildren();
   if (devices.length === 0) {
-    box.innerHTML = '<p class="msg">Enter an account above and press Find devices to list its devices.</p>';
+    box.innerHTML = '<p class="msg">Add a PiShock share code or find your OpenShock devices above.</p>';
     return;
   }
   for (const service of ["pishock", "openshock"]) {
@@ -134,7 +136,17 @@ function render() {
       name.textContent = d.name || "Shocker";
       const id = document.createElement("small");
       id.textContent = (d.share ? "share code " : "ID ") + d.id;
-      row.append(box2, name, id);
+      const remove = document.createElement("button");
+      remove.className = "remove";
+      remove.textContent = "Remove";
+      remove.title = "Removes the device from this list";
+      remove.addEventListener("click", (e) => {
+        e.preventDefault();
+        devices = devices.filter((x) => x !== d);
+        render();
+        changed();
+      });
+      row.append(box2, name, id, remove);
       box.append(row);
     }
   }
@@ -152,22 +164,44 @@ function merge(found) {
   render();
 }
 
-for (const button of document.querySelectorAll("[data-find]")) {
-  button.addEventListener("click", async () => {
-    const service = button.dataset.find;
-    button.disabled = true;
-    say("msg-" + service, "Looking for devices...");
-    try {
-      const found = await call("Find", service, form());
-      merge(found);
-      say("msg-" + service, found.length ? `Found ${found.length}. Select the ones to use, then save.` : "No devices on this account.");
-    } catch (e) {
-      say("msg-" + service, errorText(e), true);
-    } finally {
-      button.disabled = false;
+$("findOpenShock").addEventListener("click", async () => {
+  const button = $("findOpenShock");
+  button.disabled = true;
+  say("msg-openshock", "Looking for devices...");
+  try {
+    const found = await call("FindOpenShock", form());
+    merge(found);
+    say("msg-openshock", found.length ? `Found ${found.length}. Select the ones to use, then save.` : "No devices on this account.");
+  } catch (e) {
+    say("msg-openshock", errorText(e), true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("addShare").addEventListener("click", async () => {
+  const button = $("addShare");
+  button.disabled = true;
+  say("msg-pishock", "Checking the share code...");
+  try {
+    const d = await call("AddShareCode", form(), $("shareCode").value);
+    const known = devices.find((x) => x.service === "pishock" && x.id === d.id);
+    if (known) {
+      known.name = d.name || known.name;
+      known.on = true;
+    } else {
+      devices.push(d);
     }
-  });
-}
+    $("shareCode").value = "";
+    render();
+    changed();
+    say("msg-pishock", `Added ${d.name || d.id}. Save to use it.`);
+  } catch (e) {
+    say("msg-pishock", errorText(e), true);
+  } finally {
+    button.disabled = false;
+  }
+});
 
 $("all").addEventListener("click", () => { devices.forEach((d) => (d.on = true)); render(); changed(); });
 $("none").addEventListener("click", () => { devices.forEach((d) => (d.on = false)); render(); changed(); });
@@ -206,6 +240,7 @@ try {
   const f = await call("Load");
   for (const k of fields) $(k).value = f[k] || "";
   devices = f.devices || [];
+  if (f.notice) say("msg", errorText(f.notice), true);
 } catch (e) {
   say("msg", errorText(e), true);
 }

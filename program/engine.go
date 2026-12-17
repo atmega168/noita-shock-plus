@@ -113,10 +113,16 @@ func (e *Engine) fire(now time.Time) *Command {
 		if now.Sub(start) > 100*time.Millisecond {
 			start = now
 		}
-		e.nextShock = start.Add(ms(f.IntervalMs))
-		e.nextVibrate = start.Add(ms(f.ShockMs))
+		// An output whose shortest command is longer than the pattern (PiShock: 1 second)
+		// stretches it, so commands do not pile up.
+		shockMs, period := e.clampMs(f.ShockMs), f.IntervalMs
+		if shockMs >= period {
+			period = shockMs + e.clampMs(f.IntervalMs-f.ShockMs)
+		}
+		e.nextShock = start.Add(ms(period))
+		e.nextVibrate = start.Add(ms(max(f.ShockMs, shockMs)))
 		if e.cfg.Operation == "shock" && e.recent(now) < shockBudget {
-			return &Command{"shock", clamp(f.ShockIntensity, 1, e.maxIntensity), e.clampMs(f.ShockMs)}
+			return &Command{"shock", clamp(f.ShockIntensity, 1, e.maxIntensity), shockMs}
 		}
 	} else if !e.nextVibrate.IsZero() && !now.Before(e.nextVibrate) {
 		e.nextVibrate = time.Time{}

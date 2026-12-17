@@ -38,6 +38,7 @@ type Form struct {
 	OpenShockToken  string   `json:"openshockToken"`
 	OpenShockURL    string   `json:"openshockUrl"`
 	Devices         []Device `json:"devices"`
+	Notice          string   `json:"notice,omitempty"` // a problem to show when the window opens
 }
 
 // StatusView is the status line and the latest log lines.
@@ -55,15 +56,17 @@ func (s *Settings) Load() (Form, error) {
 	if err != nil {
 		return Form{}, fmt.Errorf("config.json: %w", err)
 	}
+	notice := ""
+	if err := loadSecrets(cfg); err != nil {
+		notice = err.Error()
+	}
 	f := Form{
+		Notice:          notice,
 		PiShockUsername: cfg.PiShock.Username,
 		PiShockKey:      cfg.PiShock.APIKey,
 		OpenShockToken:  cfg.OpenShock.Token,
 		OpenShockURL:    cfg.OpenShock.URL,
 		Devices:         []Device{},
-	}
-	for _, id := range cfg.PiShock.ShockerIDs {
-		f.Devices = append(f.Devices, Device{Service: "pishock", ID: id, Name: cfg.PiShock.Names[id], On: true})
 	}
 	for _, code := range cfg.PiShock.ShareCodes {
 		f.Devices = append(f.Devices, Device{Service: "pishock", ID: code, Name: cfg.PiShock.Names[code], Share: true, On: true})
@@ -74,32 +77,35 @@ func (s *Settings) Load() (Form, error) {
 	return f, nil
 }
 
-// Find lists the devices an account can use. The page merges them into its list.
-func (s *Settings) Find(service string, f Form) ([]Device, error) {
+// AddShareCode checks a PiShock share code and returns it as a device, named as on PiShock.
+func (s *Settings) AddShareCode(f Form, code string) (Device, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	var found []FoundDevice
-	var err error
-	switch service {
-	case "pishock":
-		found, err = listPiShock(ctx, f.PiShockUsername, f.PiShockKey)
-	case "openshock":
-		if strings.TrimSpace(f.OpenShockToken) == "" {
-			return nil, errors.New("enter the API token")
-		}
-		found, err = listOpenShock(ctx, serverURL(f), f.OpenShockToken)
-	default:
-		return nil, fmt.Errorf("unknown service %q", service)
+	cfg, err := s.config(f)
+	if err != nil {
+		return Device{}, err
+	}
+	name, err := piShockShareInfo(ctx, piShockBase(cfg), f.PiShockUsername, f.PiShockKey, code)
+	if err != nil {
+		return Device{}, err
+	}
+	return Device{Service: "pishock", ID: strings.TrimSpace(code), Name: name, Share: true, On: true}, nil
+}
+
+// FindOpenShock lists the OpenShock devices the token can use. The page merges them into its list.
+func (s *Settings) FindOpenShock(f Form) ([]Device, error) {
+	if strings.TrimSpace(f.OpenShockToken) == "" {
+		return nil, errors.New("enter the API token")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	found, err := listOpenShock(ctx, serverURL(f), f.OpenShockToken)
+	if err != nil {
+		return nil, err
 	}
 	out := []Device{}
 	for _, d := range found {
-		out = append(out, Device{Service: service, ID: d.ID, Name: d.Name, Share: d.Share})
-	}
-	if err != nil && len(out) == 0 {
-		return nil, err
-	}
-	if err != nil {
-		logf("%s: %v", service, err)
+		out = append(out, Device{Service: "openshock", ID: d.ID, Name: d.Name})
 	}
 	return out, nil
 }
@@ -126,7 +132,7 @@ func applyForm(cfg *Config, f Form) {
 	cfg.PiShock.APIKey = strings.TrimSpace(f.PiShockKey)
 	cfg.OpenShock.Token = strings.TrimSpace(f.OpenShockToken)
 	cfg.OpenShock.URL = serverURL(f)
-	cfg.PiShock.ShockerIDs, cfg.PiShock.ShareCodes, cfg.OpenShock.ShockerIDs = []string{}, []string{}, []string{}
+	cfg.PiShock.ShareCodes, cfg.OpenShock.ShockerIDs = []string{}, []string{}
 	cfg.PiShock.Names, cfg.OpenShock.Names = map[string]string{}, map[string]string{}
 	for _, d := range f.Devices {
 		id := strings.TrimSpace(d.ID)
@@ -138,12 +144,8 @@ func applyForm(cfg *Config, f Form) {
 			if d.Name != "" {
 				cfg.PiShock.Names[id] = d.Name
 			}
-			switch {
-			case !d.On:
-			case d.Share:
+			if d.On {
 				cfg.PiShock.ShareCodes = append(cfg.PiShock.ShareCodes, id)
-			default:
-				cfg.PiShock.ShockerIDs = append(cfg.PiShock.ShockerIDs, id)
 			}
 		case "openshock":
 			if d.Name != "" {
@@ -161,7 +163,7 @@ func (s *Settings) Save(f Form) error {
 	if err != nil {
 		return err
 	}
-	if err := saveConfig(s.configPath, cfg); err != nil {
+	if err := saveWithSecrets(s.configPath, cfg); err != nil {
 		return err
 	}
 	logf("Settings saved")

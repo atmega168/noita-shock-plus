@@ -49,6 +49,7 @@ func main() {
 	log.SetOutput(io.MultiWriter(outputs...))
 	logf("Noita Shock Plus %s, settings in %s", version, *configPath)
 
+	migrateSecrets(*configPath)
 	if *test {
 		os.Exit(runTest(*configPath))
 	}
@@ -77,6 +78,9 @@ func runTest(path string) int {
 	if err != nil {
 		logf("config.json: %v", err)
 		return 1
+	}
+	if err := loadSecrets(cfg); err != nil {
+		logf("%v", err)
 	}
 	code, tried := 0, 0
 	try := func(ready error, out Output) {
@@ -146,6 +150,9 @@ func run(ctx context.Context, configPath string) {
 				if c, err := loadConfig(configPath); err != nil {
 					logf("config.json: %v", err)
 				} else {
+					if err := loadSecrets(c); err != nil {
+						logf("%v", err)
+					}
 					file, cfg = c, c.withGame(game)
 				}
 				if info, err = os.Stat(configPath); err == nil {

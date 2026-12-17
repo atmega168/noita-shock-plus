@@ -6,18 +6,24 @@ Noita sends damage, fire and death to your PiShock or OpenShock, or both at once
 
 ## Install
 
-You need a PiShock with V3 firmware or an OpenShock device.
+You need a PiShock or an OpenShock device.
 
 1. Install the mod: subscribe on the Steam Workshop, or unzip `noita_shock_plus.zip` from the [releases page](https://github.com/atmega168/noita-shock-plus/releases) into Noita's `mods` folder (the folder must keep the name `noita_shock_plus`). Enable it in Noita's Mods menu. It needs no unsafe mods.
 2. Download the program for your system from the same releases page (`noita-shock-plus-windows.zip` or `noita-shock-plus-linux.zip`), unzip it anywhere and start it.
-3. In the program's window, enter your PiShock username and API key, your OpenShock API token, or both, and press **Find devices**. Select the devices to use and press **Save**. **Test with a vibration** sends one gentle vibration to every selected device.
+3. In the program's window:
+   - **PiShock:** enter your username and API key (both on the Account page of pishock.com). Create a share code for each shocker on pishock.com, enter it and press **Add device**.
+   - **OpenShock:** enter an API token and press **Find devices**.
+
+   Select the devices to use and press **Save**. **Test with a vibration** sends one gentle vibration to every selected device.
 4. Start Noita. In Mod Settings, switch on PiShock, OpenShock or both.
 
 Start the program before you play, or any time during a run. It finds Noita's save folder by itself, also inside Proton on Linux, and runs until you close its window. The window shows whether the game is running and what was sent.
 
 Every selected device gets every hit, fire shock and death shock. Strength and timing come from Mod Settings.
 
-The program keeps its settings in `config.json` next to it and writes `noita-shock-plus.log` there. The log never contains keys. Don't share `config.json`, and keep the window off your stream while a key is on screen.
+The PiShock API key and the OpenShock token are kept in the system keyring (Windows Credential Manager, the macOS Keychain, or the Secret Service on Linux). Everything else is in `config.json` next to the program, which also writes `noita-shock-plus.log` there. Neither file contains keys. Keys from an older `config.json` move to the keyring when the program starts. Keep the window off your stream while a key is on screen.
+
+PiShock is controlled through its [legacy API](https://docs.pishock.com/pishock/api-documentation/pishock-legacy-api-documentation.html), which takes whole seconds: every PiShock command lasts at least 1 second, and the fire effect slows down to fit.
 
 The window needs WebView2 on Windows (part of Windows 10 and 11) and GTK 4 with WebKitGTK 6.0 on Linux. `-nogui` runs the program without its window, for example on a Linux machine without a desktop.
 
