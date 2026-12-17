@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Noita Shock Plus</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f4f5; --card: #ffffff; --text: #18181b; --muted: #6b7280; --line: #d4d4d8;
+    --accent: #2563eb; --ok: #15803d; --warn: #b45309; --alarm: #b91c1c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #18181b; --card: #232327; --text: #f4f4f5; --muted: #a1a1aa; --line: #3f3f46;
+      --accent: #3b82f6; --ok: #4ade80; --warn: #fbbf24; --alarm: #f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-top: 12px; }
+  .status { font-weight: 600; }
+  .ok { color: var(--ok); } .wait { color: var(--muted); } .warn { color: var(--warn); } .alarm { color: var(--alarm); }
+  label.field { display: grid; grid-template-columns: 90px 1fr; align-items: center; gap: 8px; margin-bottom: 8px; }
+  input[type=text], input[type=password] { width: 100%; padding: 6px 8px; border: 1px solid var(--line);
+    border-radius: 5px; background: transparent; color: inherit; font: inherit; }
+  button { padding: 6px 14px; border-radius: 5px; border: 1px solid var(--line); background: var(--card);
+    color: inherit; font: inherit; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .msg { color: var(--muted); }
+  .msg.error { color: var(--alarm); }
+  .group { margin: 8px 0 4px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .device { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+  .device small { color: var(--muted); }
+  .links button { padding: 2px 8px; font-size: 12px; }
+  #log { margin: 0; font: 12px/1.5 ui-monospace, Consolas, monospace; color: var(--muted); white-space: pre-wrap; }
+</style>
+</head>
+<body>
+  <h1>Noita Shock Plus</h1>
+  <div id="status" class="status wait">Starting...</div>
+
+  <div class="card">
+    <h2>PiShock</h2>
+    <label class="field">Username <input id="pishockUsername" type="text" autocomplete="off" spellcheck="false"></label>
+    <label class="field">API key <input id="pishockKey" type="password" autocomplete="off" title="From the Account page on pishock.com"></label>
+    <div class="row"><button data-find="pishock">Find devices</button><span class="msg" id="msg-pishock"></span></div>
+  </div>
+
+  <div class="card">
+    <h2>OpenShock</h2>
+    <label class="field">API token <input id="openshockToken" type="password" autocomplete="off" title="Created under API Tokens on openshock.app"></label>
+    <label class="field">Server <input id="openshockUrl" type="text" spellcheck="false" title="Change only for a self-hosted server"></label>
+    <div class="row"><button data-find="openshock">Find devices</button><span class="msg" id="msg-openshock"></span></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between">
+      <h2 style="margin: 0">Devices</h2>
+      <span class="links"><button id="all">Select all</button> <button id="none">Select none</button></span>
+    </div>
+    <div id="devices"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button class="primary" id="save">Save</button>
+      <button id="test" title="Sends one gentle vibration to every selected device">Test with a vibration</button>
+      <span class="msg" id="msg"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Recent activity</h2>
+    <pre id="log"></pre>
+  </div>
+
+<script type="module">
+import { Call } from "/wails/runtime.js";
+
+const call = (method, ...args) => Call.ByName("main.Settings." + method, ...args);
+const $ = (id) => document.getElementById(id);
+const fields = ["pishockUsername", "pishockKey", "openshockToken", "openshockUrl"];
+const names = { pishock: "PiShock", openshock: "OpenShock" };
+let devices = [];
+let dirty = false;
+
+function errorText(e) {
+  const text = (e && e.message) || String(e);
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function say(id, text, error = false) {
+  const el = $(id);
+  el.textContent = text;
+  el.classList.toggle("error", error);
+}
+
+function form() {
+  const f = { devices };
+  for (const k of fields) f[k] = $(k).value;
+  return f;
+}
+
+function changed() {
+  dirty = true;
+  say("msg", "Unsaved changes");
+}
+
+function render() {
+  const box = $("devices");
+  box.replaceChildren();
+  if (devices.length === 0) {
+    box.innerHTML = '<p class="msg">Enter an account above and press Find devices to list its devices.</p>';
+    return;
+  }
+  for (const service of ["pishock", "openshock"]) {
+    const list = devices.filter((d) => d.service === service);
+    if (list.length === 0) continue;
+    const head = document.createElement("div");
+    head.className = "group";
+    head.textContent = names[service];
+    box.append(head);
+    for (const d of list) {
+      const row = document.createElement("label");
+      row.className = "device";
+      const box2 = document.createElement("input");
+      box2.type = "checkbox";
+      box2.checked = d.on;
+      box2.addEventListener("change", () => { d.on = box2.checked; changed(); });
+      const name = document.createElement("span");
+      name.textContent = d.name || "Shocker";
+      const id = document.createElement("small");
+      id.textContent = (d.share ? "share code " : "ID ") + d.id;
+      row.append(box2, name, id);
+      box.append(row);
+    }
+  }
+}
+
+function merge(found) {
+  for (const d of found) {
+    const known = devices.find((x) => x.service === d.service && x.id === d.id && x.share === d.share);
+    if (known) {
+      if (d.name) known.name = d.name;
+    } else {
+      devices.push({ ...d, on: false });
+    }
+  }
+  render();
+}
+
+for (const button of document.querySelectorAll("[data-find]")) {
+  button.addEventListener("click", async () => {
+    const service = button.dataset.find;
+    button.disabled = true;
+    say("msg-" + service, "Looking for devices...");
+    try {
+      const found = await call("Find", service, form());
+      merge(found);
+      say("msg-" + service, found.length ? `Found ${found.length}. Select the ones to use, then save.` : "No devices on this account.");
+    } catch (e) {
+      say("msg-" + service, errorText(e), true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+$("all").addEventListener("click", () => { devices.forEach((d) => (d.on = true)); render(); changed(); });
+$("none").addEventListener("click", () => { devices.forEach((d) => (d.on = false)); render(); changed(); });
+for (const k of fields) $(k).addEventListener("input", changed);
+
+$("save").addEventListener("click", async () => {
+  try {
+    await call("Save", form());
+    dirty = false;
+    say("msg", "Saved. The new settings apply right away.");
+  } catch (e) {
+    say("msg", "Not saved: " + errorText(e), true);
+  }
+});
+
+$("test").addEventListener("click", async () => {
+  say("msg", "Testing...");
+  try {
+    say("msg", await call("Test", form()));
+  } catch (e) {
+    say("msg", errorText(e), true);
+  }
+});
+
+async function refreshStatus() {
+  try {
+    const s = await call("Status");
+    const el = $("status");
+    el.textContent = s.text;
+    el.className = "status " + s.level;
+    $("log").textContent = s.lines.slice().reverse().join("\n");
+  } catch (e) { /* the next refresh tries again */ }
+}
+
+try {
+  const f = await call("Load");
+  for (const k of fields) $(k).value = f[k] || "";
+  devices = f.devices || [];
+} catch (e) {
+  say("msg", errorText(e), true);
+}
+render();
+refreshStatus();
+setInterval(refreshStatus, 1000);
+</script>
+</body>
+</html>

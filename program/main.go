@@ -63,16 +63,13 @@ func main() {
 		<-done
 		return
 	}
-	go func() {
-		if err := runWindow(*configPath); err != nil {
-			logf("No window: %v. Running without it, stop with Ctrl+C.", err)
-			<-ctx.Done()
-		}
-		cancel()
-		<-done
-		os.Exit(0)
-	}()
-	windowMain()
+	// the window runs on the main goroutine, as the window systems require
+	if err := runWindow(ctx, *configPath); err != nil {
+		logf("No window: %v. Running without it, stop with Ctrl+C.", err)
+		<-ctx.Done()
+	}
+	cancel()
+	<-done
 }
 
 func runTest(path string) int {

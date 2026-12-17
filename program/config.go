@@ -14,6 +14,7 @@ type Config struct {
 	PiShock struct {
 		Enabled      bool     `json:"enabled"`
 		MaxIntensity int      `json:"max_intensity"`
+		Username     string   `json:"username"` // only to look up devices
 		APIKey       string   `json:"api_key"`
 		ShockerIDs   []string `json:"shocker_ids"`
 		ShareCodes   []string `json:"share_codes"`

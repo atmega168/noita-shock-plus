@@ -4,8 +4,9 @@
 // libraries.
 package main
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
-func windowMain() { select {} }
-
-func runWindow(string) error { return errors.New("built without a window") }
+func runWindow(context.Context, string) error { return errors.New("built without a window") }

@@ -10,16 +10,16 @@ You need a PiShock with V3 firmware or an OpenShock device.
 
 1. Install the mod: subscribe on the Steam Workshop, or unzip `noita_shock_plus.zip` from the [releases page](https://github.com/atmega168/noita-shock-plus/releases) into Noita's `mods` folder (the folder must keep the name `noita_shock_plus`). Enable it in Noita's Mods menu. It needs no unsafe mods.
 2. Download the program for your system from the same releases page (`noita-shock-plus-windows.zip` or `noita-shock-plus-linux.zip`), unzip it anywhere and start it.
-3. In the program's window, enter your PiShock API key, your OpenShock API token, or both, and press **Find devices**. Tick the devices to use and press **Save**. **Test with a vibration** sends one gentle vibration to every ticked device.
+3. In the program's window, enter your PiShock username and API key, your OpenShock API token, or both, and press **Find devices**. Select the devices to use and press **Save**. **Test with a vibration** sends one gentle vibration to every selected device.
 4. Start Noita. In Mod Settings, switch on PiShock, OpenShock or both.
 
 Start the program before you play, or any time during a run. It finds Noita's save folder by itself, also inside Proton on Linux, and runs until you close its window. The window shows whether the game is running and what was sent.
 
-Every ticked device gets every hit, fire shock and death shock. Strength and timing come from Mod Settings.
+Every selected device gets every hit, fire shock and death shock. Strength and timing come from Mod Settings.
 
 The program keeps its settings in `config.json` next to it and writes `noita-shock-plus.log` there. The log never contains keys. Don't share `config.json`, and keep the window off your stream while a key is on screen.
 
-`-nogui` runs the program without its window, for example on a Linux machine without a desktop.
+The window needs WebView2 on Windows (part of Windows 10 and 11) and GTK 4 with WebKitGTK 6.0 on Linux. `-nogui` runs the program without its window, for example on a Linux machine without a desktop.
 
 ## config.json
 
@@ -50,8 +50,8 @@ OpenShock allows 120 requests per minute. During a long burn the vibration stops
 
 GitHub builds every push and pull request; the zips are attached to the run under Actions. Pushing a tag such as `v0.1.0` also publishes a release with the mod zip and both programs.
 
-To build it yourself you need Go 1.24 and `zip`, then run `sh build.sh`. The Linux program needs cgo and the libraries listed in `.github/workflows/build.yml` for its window; `LINUX_TAGS=nogui sh build.sh` builds it without one. `mod/` is the Noita mod, `program/` the Go program (`window.go` is the window), and `program/flags.go` describes how they talk to each other.
+To build it yourself you need Go 1.26 and `zip`, then run `sh build.sh`. The Linux program needs cgo with the GTK 4 and WebKitGTK 6.0 headers (see `.github/workflows/build.yml`); `LINUX_TAGS=purego` builds it without cgo, `LINUX_TAGS=nogui` without the window. `mod/` is the Noita mod, `program/` the Go program (`window.go` and `frontend/index.html` are the window), and `program/flags.go` describes how they talk to each other.
 
 ## Credits
 
-Based on [Noita Shock Mod](https://github.com/caesarakalaeii/noita_shock_mod) by caesarakalaeii. Licensed under AGPL-3.0. The window uses [Gio](https://gioui.org) (MIT or Unlicense).
+Based on [Noita Shock Mod](https://github.com/caesarakalaeii/noita_shock_mod) by caesarakalaeii. Licensed under AGPL-3.0. The window uses [Wails](https://wails.io) (MIT).

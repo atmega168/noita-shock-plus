@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -25,7 +28,9 @@ func get(ctx context.Context, addr, header, key string, out any, reasons map[int
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set(header, strings.TrimSpace(key))
+	if header != "" {
+		req.Header.Set(header, strings.TrimSpace(key))
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -44,84 +49,98 @@ func get(ctx context.Context, addr, header, key string, out any, reasons map[int
 	return json.Unmarshal(data, out)
 }
 
+// PiShock device lookup, as described in
+// https://docs.pishock.com/pishock/api-documentation/pishock-api-documentation.html
+// These endpoints take the key in the query string, so errors never include the URL.
+var (
+	piShockAuthURL = "https://auth.pishock.com"
+	piShockPSURL   = "https://ps.pishock.com"
+)
+
+// getQuery is get for endpoints that take the credentials as query parameters.
+func getQuery(ctx context.Context, addr string, out any) error {
+	err := get(ctx, addr, "", "", out, map[int]string{401: "not accepted", 403: "not allowed"})
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		return uerr.Err // drops the URL with the key in it
+	}
+	return err
+}
+
 // listPiShock returns the account's own shockers and those shared with it.
-func listPiShock(ctx context.Context, base, key string) ([]FoundDevice, error) {
-	base = strings.TrimRight(base, "/")
-	reasons := map[int]string{401: "API key not accepted", 403: "API key is not allowed to do this"}
+func listPiShock(ctx context.Context, username, key string) ([]FoundDevice, error) {
+	username, key = strings.TrimSpace(username), strings.TrimSpace(key)
+	if username == "" || key == "" {
+		return nil, errors.New("enter the username and the API key")
+	}
+	var user struct{ UserID int }
+	q := url.Values{"apikey": {key}, "username": {username}}
+	err := getQuery(ctx, piShockAuthURL+"/Auth/GetUserIfAPIKeyValid?"+q.Encode(), &user)
+	switch {
+	case err != nil && !strings.Contains(err.Error(), "HTTP"):
+		return nil, fmt.Errorf("cannot reach PiShock: %w", err)
+	case err != nil || user.UserID == 0:
+		return nil, errors.New("username or API key not accepted")
+	}
+	auth := url.Values{"UserId": {strconv.Itoa(user.UserID)}, "Token": {key}, "api": {"true"}}
 
-	var owned any
+	var hubs []struct {
+		Name     string
+		Shockers []struct {
+			Name      string
+			ShockerID int
+		}
+	}
+	if err := getQuery(ctx, piShockPSURL+"/PiShock/GetUserDevices?"+auth.Encode(), &hubs); err != nil {
+		return nil, fmt.Errorf("devices: %w", err)
+	}
 	var out []FoundDevice
-	switch err := get(ctx, base+"/Shockers", "X-PiShock-Api-Key", key, &owned, reasons); {
-	case err == nil:
-		out = piShockOwned(owned)
-	case strings.Contains(err.Error(), "HTTP 404"): // no shockers of its own
-	default:
-		return nil, err
+	for _, hub := range hubs {
+		for _, s := range hub.Shockers {
+			name := s.Name
+			if hub.Name != "" {
+				name += " (" + hub.Name + ")"
+			}
+			out = append(out, FoundDevice{ID: strconv.Itoa(s.ShockerID), Name: name})
+		}
 	}
 
-	var shared []struct {
-		Name      string
-		ShareCode string
-		OwnedBy   string
-	}
-	if err := get(ctx, base+"/Share/GetShared", "X-PiShock-Api-Key", key, &shared, reasons); err != nil {
+	var byOwner map[string][]int
+	if err := getQuery(ctx, piShockPSURL+"/PiShock/GetShareCodesByOwner?"+auth.Encode(), &byOwner); err != nil {
 		return out, fmt.Errorf("shared shockers: %w", err)
 	}
-	for _, s := range shared {
-		if s.ShareCode == "" {
-			continue
+	shareQuery := url.Values{}
+	for k, v := range auth {
+		shareQuery[k] = v
+	}
+	for _, ids := range byOwner {
+		for _, id := range ids {
+			shareQuery.Add("shareIds", strconv.Itoa(id))
 		}
-		name := s.Name
-		if s.OwnedBy != "" {
-			name += " (shared by " + s.OwnedBy + ")"
+	}
+	if len(shareQuery["shareIds"]) == 0 {
+		return out, nil
+	}
+	var shared map[string][]struct {
+		ShockerName string
+		ShareCode   string
+	}
+	if err := getQuery(ctx, piShockPSURL+"/PiShock/GetShockersByShareIds?"+shareQuery.Encode(), &shared); err != nil {
+		return out, fmt.Errorf("shared shockers: %w", err)
+	}
+	owners := make([]string, 0, len(shared))
+	for owner := range shared {
+		owners = append(owners, owner)
+	}
+	sort.Strings(owners)
+	for _, owner := range owners {
+		for _, s := range shared[owner] {
+			if s.ShareCode != "" {
+				out = append(out, FoundDevice{ID: s.ShareCode, Name: s.ShockerName + " (shared by " + owner + ")", Share: true})
+			}
 		}
-		out = append(out, FoundDevice{ID: s.ShareCode, Name: name, Share: true})
 	}
 	return out, nil
-}
-
-// piShockOwned reads the response of GET /Shockers, which the API description leaves open.
-// It accepts a list of shockers, a list of hubs with a Shockers list, or an object with either.
-func piShockOwned(v any) []FoundDevice {
-	var out []FoundDevice
-	var walk func(any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case []any:
-			for _, item := range x {
-				walk(item)
-			}
-		case map[string]any:
-			fields := map[string]any{}
-			for k, val := range x {
-				fields[strings.ToLower(k)] = val
-			}
-			if inner, ok := fields["shockers"]; ok {
-				walk(inner)
-				return
-			}
-			id := idString(fields["shockerid"])
-			if id == "" {
-				id = idString(fields["id"])
-			}
-			if id != "" {
-				name, _ := fields["name"].(string)
-				out = append(out, FoundDevice{ID: id, Name: name})
-			}
-		}
-	}
-	walk(v)
-	return out
-}
-
-func idString(v any) string {
-	switch x := v.(type) {
-	case float64:
-		return strconv.FormatInt(int64(x), 10)
-	case string:
-		return x
-	}
-	return ""
 }
 
 // listOpenShock returns the account's own shockers.

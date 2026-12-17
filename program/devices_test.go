@@ -2,52 +2,64 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
-func TestPiShockOwnedShapes(t *testing.T) {
-	for _, body := range []string{
-		`[{"ShockerId": 12, "Name": "Arm"}, {"shockerId": 13, "name": "Thigh"}]`,
-		`[{"HubId": 1, "Name": "Hub", "Shockers": [{"Id": 12, "Name": "Arm"}, {"Id": 13, "Name": "Thigh"}]}]`,
-		`{"shockers": [{"id": "12", "name": "Arm"}, {"id": "13", "name": "Thigh"}]}`,
-	} {
-		var v any
-		if err := json.Unmarshal([]byte(body), &v); err != nil {
-			t.Fatal(err)
-		}
-		want := []FoundDevice{{ID: "12", Name: "Arm"}, {ID: "13", Name: "Thigh"}}
-		if got := piShockOwned(v); !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: got %+v", body, got)
-		}
-	}
-}
-
 func TestListPiShock(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-PiShock-Api-Key") != "key" {
+		q := r.URL.Query()
+		switch r.URL.Path {
+		case "/Auth/GetUserIfAPIKeyValid":
+			if q.Get("apikey") != "key" || q.Get("username") != "me" {
+				w.WriteHeader(401)
+				return
+			}
+			w.Write([]byte(`{"UserID": 7, "Username": "me"}`))
+			return
+		}
+		if q.Get("UserId") != "7" || q.Get("Token") != "key" || q.Get("api") != "true" {
 			w.WriteHeader(401)
 			return
 		}
 		switch r.URL.Path {
-		case "/Shockers":
-			w.Write([]byte(`[{"ShockerId": 5, "Name": "Arm"}]`))
-		case "/Share/GetShared":
-			w.Write([]byte(`[{"Name": "Thigh", "ShareCode": "ABC", "OwnedBy": "sam"}]`))
+		case "/PiShock/GetUserDevices":
+			w.Write([]byte(`[{"clientId": 1, "name": "Hub", "shockers": [{"name": "Arm", "shockerId": 5, "isPaused": false}]}]`))
+		case "/PiShock/GetShareCodesByOwner":
+			w.Write([]byte(`{"sam": [11, 12]}`))
+		case "/PiShock/GetShockersByShareIds":
+			if !reflect.DeepEqual(q["shareIds"], []string{"11", "12"}) {
+				w.WriteHeader(400)
+				return
+			}
+			w.Write([]byte(`{"sam": [{"shareId": 11, "shockerName": "Thigh", "shareCode": "ABC"}, {"shareId": 12, "shockerName": "Arm", "shareCode": "DEF"}]}`))
 		}
 	}))
 	defer srv.Close()
-	got, err := listPiShock(context.Background(), srv.URL, "key")
-	want := []FoundDevice{{ID: "5", Name: "Arm"}, {ID: "ABC", Name: "Thigh (shared by sam)", Share: true}}
+	piShockAuthURL, piShockPSURL = srv.URL, srv.URL
+	got, err := listPiShock(context.Background(), "me", "key")
+	want := []FoundDevice{
+		{ID: "5", Name: "Arm (Hub)"},
+		{ID: "ABC", Name: "Thigh (shared by sam)", Share: true},
+		{ID: "DEF", Name: "Arm (shared by sam)", Share: true},
+	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	if _, err := listPiShock(context.Background(), srv.URL, "wrong"); err == nil || err.Error() != "API key not accepted (HTTP 401)" {
+	if _, err := listPiShock(context.Background(), "me", "wrong"); err == nil || strings.Contains(err.Error(), "wrong") {
 		t.Fatalf("wrong key: %v", err)
+	}
+}
+
+func TestPiShockErrorsHideTheKey(t *testing.T) {
+	piShockAuthURL = "http://127.0.0.1:1" // nothing listens here
+	_, err := listPiShock(context.Background(), "me", "secretkey")
+	if err == nil || strings.Contains(err.Error(), "secretkey") {
+		t.Fatalf("got %v", err)
 	}
 }
 
