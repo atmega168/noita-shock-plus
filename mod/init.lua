@@ -2,7 +2,8 @@
 -- Based on Noita Shock Mod by caesarakalaeii, https://github.com/caesarakalaeii/noita_shock_mod
 --
 -- The mod tells the program what happens by creating persistent flags, which Noita keeps as
--- files. The names are described in program/flags.go.
+-- files. The names are described in program/flags.go. The player starts the program; the mod
+-- needs no unsafe API, so it works from the Steam Workshop.
 
 dofile_once("data/scripts/lib/utilities.lua")
 
@@ -195,33 +196,6 @@ local function ForgetHits()
 	end
 end
 
--- Mods can only start programs if the player has allowed unsafe mods.
-local function StartProgram()
-	if type(require) ~= "function" or not Setting("autostart", true) then
-		return
-	end
-	local path = "mods\\" .. MOD .. "\\noita-shock-plus.exe"
-	local file = io.open(path, "rb")
-	if file == nil then
-		print("Noita Shock Plus: " .. path .. " not found, start the program yourself")
-		return
-	end
-	file:close()
-	local ok, err = pcall(function()
-		local ffi = require("ffi")
-		pcall(ffi.cdef, "unsigned int __stdcall WinExec(const char* command, unsigned int show);")
-		pcall(ffi.cdef, "unsigned int __stdcall GetCurrentProcessId(void);")
-		-- the program watches this process and quits when Noita does
-		local command = '"' .. path .. '" -auto -pid ' .. string.format("%d", tonumber(ffi.C.GetCurrentProcessId()))
-		-- 0 = hidden. It returns at once. A second copy notices the first one and quits.
-		local result = ffi.C.WinExec(command, 0)
-		if result <= 31 then
-			error("WinExec returned " .. tostring(result))
-		end
-	end)
-	print("Noita Shock Plus: " .. (ok and "program started" or ("could not start the program: " .. tostring(err))))
-end
-
 -------------------------------------------------------------------------------
 -- Emergency stop
 
@@ -366,7 +340,6 @@ end
 
 function OnModPostInit()
 	ReadSettings()
-	StartProgram()
 end
 
 function OnPlayerSpawned()

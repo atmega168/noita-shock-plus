@@ -17,9 +17,14 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: program/go.mod
-          cache: false # the program has no dependencies
+          cache-dependency-path: program/go.sum
+      - name: Install the libraries for the Linux window
+        run: sudo apt-get update && sudo apt-get install -y gcc pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev libxcursor-dev libvulkan-dev
       - name: Test for race conditions
-        run: go test -race ./...
+        run: go test -race -tags nogui ./...
+        working-directory: program
+      - name: Vet with the window
+        run: go vet ./... && GOOS=windows go vet ./...
         working-directory: program
       - name: Build
         run: sh build.sh
@@ -42,7 +47,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: program/go.mod
-          cache: false
+          cache-dependency-path: program/go.sum
+      - name: Install the libraries for the Linux window
+        run: sudo apt-get update && sudo apt-get install -y gcc pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev libxcursor-dev libvulkan-dev
       - name: Build
         run: sh build.sh
         env:

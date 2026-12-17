@@ -18,13 +18,16 @@ type Config struct {
 		ShockerIDs   []string `json:"shocker_ids"`
 		ShareCodes   []string `json:"share_codes"`
 		URL          string   `json:"api_url"`
+		// Names maps shocker IDs and share codes to the names shown in the window.
+		Names map[string]string `json:"names,omitempty"`
 	} `json:"pishock"`
 	OpenShock struct {
-		Enabled      bool     `json:"enabled"`
-		MaxIntensity int      `json:"max_intensity"`
-		Token        string   `json:"api_token"`
-		ShockerIDs   []string `json:"shocker_ids"`
-		URL          string   `json:"api_url"`
+		Enabled      bool              `json:"enabled"`
+		MaxIntensity int               `json:"max_intensity"`
+		Token        string            `json:"api_token"`
+		ShockerIDs   []string          `json:"shocker_ids"`
+		URL          string            `json:"api_url"`
+		Names        map[string]string `json:"names,omitempty"`
 	} `json:"openshock"`
 	Operation     string `json:"operation"`
 	MaxDurationMs int    `json:"max_duration_ms"`
@@ -66,6 +69,23 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	return c, c.validate()
+}
+
+// saveConfig writes the file. It goes through a temporary file, so the running program never
+// reads half of it.
+func saveConfig(path string, c *Config) error {
+	if err := c.validate(); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(c, "", "    ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // loadConfig reads the file, or creates it with the defaults if there is none.

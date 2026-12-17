@@ -1,4 +1,5 @@
 // Noita Shock Plus reads events from the Noita mod and sends them to PiShock and OpenShock.
+// It shows a window for the accounts and devices; -nogui runs it without one.
 package main
 
 import (
@@ -22,18 +23,13 @@ var version = "dev"
 // Taken by the running copy, so that a second one can tell and leave.
 const instanceAddr = "127.0.0.1:47168"
 
-// Started by the mod, the program quits together with Noita. This is only the fallback if
-// Noita's process cannot be watched.
-const idleExit = 5 * time.Minute
-
 func logf(format string, args ...any) { log.Printf(format, args...) }
 
 func main() {
 	exe, _ := os.Executable()
 	folder := filepath.Dir(exe)
 	configPath := flag.String("config", filepath.Join(folder, "config.json"), "config file")
-	auto := flag.Bool("auto", false, "started by the mod: quit when the game has closed")
-	pid := flag.Int("pid", 0, "quit when this process ends")
+	nogui := flag.Bool("nogui", false, "run without the window")
 	test := flag.Bool("test", false, "send one gentle vibration to every service that is set up, then quit")
 	flag.Parse()
 
@@ -46,12 +42,11 @@ func main() {
 		defer lock.Close()
 	}
 	// the log never contains keys or tokens
+	outputs := []io.Writer{os.Stdout, status}
 	if f, err := os.Create(filepath.Join(folder, "noita-shock-plus.log")); err == nil {
-		log.SetOutput(io.MultiWriter(f, os.Stdout))
-		if *auto { // hidden, there may be no working stdout
-			log.SetOutput(f)
-		}
+		outputs = append(outputs, f)
 	}
+	log.SetOutput(io.MultiWriter(outputs...))
 	logf("Noita Shock Plus %s, settings in %s", version, *configPath)
 
 	if *test {
@@ -59,17 +54,25 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if *pid != 0 {
-		go func() {
-			if err := waitForExit(*pid); err != nil {
-				logf("Cannot watch Noita's process: %v", err)
-				return
-			}
-			logf("Noita has closed")
-			cancel()
-		}()
+	done := make(chan struct{})
+	go func() {
+		run(ctx, *configPath)
+		close(done)
+	}()
+	if *nogui {
+		<-done
+		return
 	}
-	run(ctx, *configPath, *auto)
+	go func() {
+		if err := runWindow(*configPath); err != nil {
+			logf("No window: %v. Running without it, stop with Ctrl+C.", err)
+			<-ctx.Done()
+		}
+		cancel()
+		<-done
+		os.Exit(0)
+	}()
+	windowMain()
 }
 
 func runTest(path string) int {
@@ -100,7 +103,7 @@ func runTest(path string) int {
 	return code
 }
 
-func run(ctx context.Context, configPath string, auto bool) {
+func run(ctx context.Context, configPath string) {
 	var (
 		file, cfg  *Config
 		fileTime   time.Time
@@ -108,7 +111,6 @@ func run(ctx context.Context, configPath string, auto bool) {
 		game       []int
 		beat       string
 		lastBeat   time.Time
-		started    = time.Now()
 		alive      bool
 		stopped    bool
 		waiting    bool
@@ -160,15 +162,12 @@ func run(ctx context.Context, configPath string, auto bool) {
 					fx.mu.Lock()
 					fx.dir = dir
 					fx.mu.Unlock()
+					status.update(func(s *Status) { s.found = true })
 				} else if !waiting {
 					waiting = true
 					logf("Noita's save folder was not found. Start the game once, or set noita_save in config.json.")
 				}
 			}
-		}
-		if auto && now.Sub(lastBeat) > idleExit && now.Sub(started) > idleExit {
-			logf("Noita has been gone for a while")
-			return
 		}
 		if fx.dir == "" || file == nil {
 			continue
@@ -190,6 +189,7 @@ func run(ctx context.Context, configPath string, auto bool) {
 		beat = s.Beat
 		if was := alive; was != (now.Sub(lastBeat) < beatTimeout) {
 			alive = !was
+			status.update(func(s *Status) { s.alive = alive })
 			if alive {
 				logf("Noita is running")
 			} else {
@@ -198,6 +198,7 @@ func run(ctx context.Context, configPath string, auto bool) {
 		}
 		if s.Stopped != stopped {
 			stopped = s.Stopped
+			status.update(func(st *Status) { st.stopped = stopped })
 			if stopped {
 				logf("EMERGENCY STOP")
 			} else {
