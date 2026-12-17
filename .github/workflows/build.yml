@@ -22,7 +22,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: pollnet.dll
-          key: pollnet-${{ env.POLLNET_COMMIT }}-i686
+          key: pollnet-${{ env.POLLNET_COMMIT }}-i686-crt-static
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
         with:
@@ -32,6 +32,9 @@ jobs:
       - if: steps.cache.outputs.cache-hit != 'true'
         name: Build pollnet
         shell: bash
+        env:
+          # links the C runtime into the DLL, so it loads without the Visual C++ Redistributable
+          RUSTFLAGS: -C target-feature=+crt-static
         run: |
           rustup target add i686-pc-windows-msvc
           cargo build --manifest-path pollnet-src/Cargo.toml --release --locked --target i686-pc-windows-msvc
@@ -53,6 +56,15 @@ jobs:
           path: vendor
       - name: Install LuaJIT
         run: sudo apt-get update && sudo apt-get install -y luajit
+      - name: Check pollnet.dll
+        run: |
+          objdump -f vendor/pollnet.dll | grep -q 'file format pei-i386'
+          echo "pollnet.dll imports:"
+          objdump -p vendor/pollnet.dll | grep 'DLL Name'
+          if objdump -p vendor/pollnet.dll | grep -Ei 'DLL Name: (vcruntime|msvcp|api-ms-win-crt)'; then
+            echo "pollnet.dll needs the Visual C++ runtime" >&2
+            exit 1
+          fi
       - name: Test
         run: luajit test/bridge_test.lua
       - name: Build

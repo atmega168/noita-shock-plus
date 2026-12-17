@@ -440,8 +440,10 @@ end
 local function StartMessage()
 	if stopped then
 		Show(StopText(), RED)
-	elseif load_error ~= nil then
+	elseif load_error == "unsafe mods are not allowed" then
 		Show("Noita Shock Plus needs unsafe mods: allow them in the Mods menu", RED)
+	elseif load_error ~= nil then
+		Show("Noita Shock Plus cannot load pollnet.dll: " .. load_error, RED)
 	elseif bridge ~= nil then
 		remind_at = Now() + 2000 -- gives the first connection a moment
 	end
