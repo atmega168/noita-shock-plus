@@ -9,64 +9,18 @@ on:
 permissions:
   contents: read
 
-env:
-  # pollnet v1.1.0, the library the mod uses for its WebSocket connection
-  POLLNET_COMMIT: b9361aabd82e568d7e0c6b00bbe991e3dc8c56bf
-
 jobs:
-  pollnet:
-    # Noita is a 32-bit Windows program, so pollnet is built for i686.
-    runs-on: windows-latest
-    steps:
-      - id: cache
-        uses: actions/cache@v6
-        with:
-          path: pollnet.dll
-          key: pollnet-${{ env.POLLNET_COMMIT }}-i686-crt-static
-      - if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/checkout@v7
-        with:
-          repository: probable-basilisk/pollnet
-          ref: ${{ env.POLLNET_COMMIT }}
-          path: pollnet-src
-      - if: steps.cache.outputs.cache-hit != 'true'
-        name: Build pollnet
-        shell: bash
-        env:
-          # links the C runtime into the DLL, so it loads without the Visual C++ Redistributable
-          RUSTFLAGS: -C target-feature=+crt-static
-        run: |
-          rustup target add i686-pc-windows-msvc
-          cargo build --manifest-path pollnet-src/Cargo.toml --release --locked --target i686-pc-windows-msvc
-          cp pollnet-src/target/i686-pc-windows-msvc/release/pollnet.dll pollnet.dll
-      - uses: actions/upload-artifact@v7
-        with:
-          name: pollnet
-          path: pollnet.dll
-          if-no-files-found: error
-
   build:
-    needs: pollnet
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/setup-go@v7
         with:
-          name: pollnet
-          path: vendor
-      - name: Install LuaJIT
-        run: sudo apt-get update && sudo apt-get install -y luajit
-      - name: Check pollnet.dll
-        run: |
-          objdump -f vendor/pollnet.dll | grep -q 'file format pei-i386'
-          echo "pollnet.dll imports:"
-          objdump -p vendor/pollnet.dll | grep 'DLL Name'
-          if objdump -p vendor/pollnet.dll | grep -Ei 'DLL Name: (vcruntime|msvcp|api-ms-win-crt)'; then
-            echo "pollnet.dll needs the Visual C++ runtime" >&2
-            exit 1
-          fi
-      - name: Test
-        run: luajit test/bridge_test.lua
+          go-version-file: program/go.mod
+          cache: false # the program has no dependencies
+      - name: Test for race conditions
+        run: go test -race ./...
+        working-directory: program
       - name: Build
         run: sh build.sh
         env:
@@ -85,10 +39,14 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/setup-go@v7
         with:
-          name: noita-shock-plus
-          path: dist
+          go-version-file: program/go.mod
+          cache: false
+      - name: Build
+        run: sh build.sh
+        env:
+          VERSION: ${{ github.ref_name }}
       - name: Publish the release
         run: gh release create "$TAG" dist/*.zip --verify-tag --generate-notes
         env:

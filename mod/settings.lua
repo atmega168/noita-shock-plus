@@ -1,7 +1,7 @@
 dofile("data/scripts/lib/mod_settings.lua")
 
 local mod_id = "noita_shock_plus" -- must match the name of the mod folder
-mod_settings_version = 2
+mod_settings_version = 1
 
 local KEY_ESCAPE = 41
 local KEY_LSHIFT = 225
@@ -64,51 +64,45 @@ local function group(id, name, description, settings)
 	return { category_id = id, ui_name = name, ui_description = description, settings = settings }
 end
 
-local function text(id, name, description, default, characters)
-	return {
-		id = id, ui_name = name, ui_description = description, value_default = default,
-		text_max_length = 60, allowed_characters = characters, scope = MOD_SETTING_SCOPE_RUNTIME,
-	}
-end
-
 mod_settings = {
 	{
 		id = "estop_key",
 		ui_name = "Emergency stop key",
-		ui_description = "Stops all cues on all devices at once. Shift + this key turns shocks back on.",
+		ui_description = "Stops all shocks at once. Shift + this key turns them back on.",
 		value_default = 65, -- F8
 		ui_fn = key_ui,
 		scope = MOD_SETTING_SCOPE_RUNTIME,
 	},
-	group("bridge", "ShockBridge", "Devices, limits and keys are set up in the ShockBridge app", {
-		text("bridge_url", "Address", "Where ShockBridge listens. The default fits a standard install.", "ws://127.0.0.1:47170",
-			"abcdefghijklmnopqrstuvwxyz0123456789:/.-_[]"),
-		text("devices", "Devices", "A device group name from ShockBridge, or device numbers such as 1,2", "all",
-			"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789,-_ "),
-		slider("first_slot", "First cue slot", "Hits use this slot, fire the next one and death the one after.\nLock a slot in ShockBridge to play your own cue there.", 1, 1, 97, " $0"),
-		slider("strongest", "Strongest hit", "Percent of each device's limit in ShockBridge.\nReached at very low health and on death.", 100, 1, 100, " $0%"),
+	toggle("use_page", "Use the settings on this page", "Off: the program takes outputs, limits and effects from config.json instead.\nThe stop key and the display options always come from this page.", true),
+	group("pishock", "PiShock", "Put the API key and shocker ID in config.json", {
+		toggle("pishock", "Send to PiShock", "Needs a PiShock with V3 firmware", false),
+		slider("pishock_max", "Strongest shock", "Reached at very low health and on death", 25, 1, 100, " $0%"),
+	}),
+	group("openshock", "OpenShock", "Put the API token and shocker IDs in config.json", {
+		toggle("openshock", "Send to OpenShock", "Works with openshock.app and your own server", false),
+		slider("openshock_max", "Strongest shock", "Reached at very low health and on death", 25, 1, 100, " $0%"),
 	}),
 	group("effects", "Effects", "What happens when you get hurt", {
 		{
-			id = "operation", ui_name = "Hits and death", ui_description = "What the device does",
+			id = "operation", ui_name = "Hits and death", ui_description = "What the shocker does",
 			value_default = "shock", values = { { "shock", "Shock" }, { "vibrate", "Vibrate" }, { "beep", "Beep" } },
 			scope = MOD_SETTING_SCOPE_RUNTIME,
 		},
 		toggle("late", "Stay weak until health is low", "Off: strength rises evenly as you lose health", false),
-		slider("min_ms", "Shortest hit", "Small hits are lengthened to this.\nOpenShock over the internet needs at least 300 ms.", 300, 50, 1000, " $0 ms"),
-		slider("max_ms", "Longest hit", "A hit that takes all your health would last 2 seconds", 2000, 300, 5000, " $0 ms"),
-		slider("cooldown_ms", "Pause after a hit", "Hits during the pause are merged into one", 1000, 0, 5000, " $0 ms"),
+		slider("max_ms", "Longest shock", "A hit that takes all your health would last 2 seconds", 2000, 300, 5000, " $0 ms"),
+		slider("cooldown_ms", "Pause after a shock", "Hits during the pause are merged into one", 1000, 0, 5000, " $0 ms"),
 		toggle("fire", "Fire effect", "Short weak shocks with vibration in between while you burn", true),
-		slider("fire_shock", "Fire shock strength", "Percent of each device's limit", 5, 1, 25, " $0%"),
-		toggle("death", "Death shock", "One shock at the strongest hit strength when you die", true),
-		slider("death_ms", "Death shock length", "Limited by the longest hit above", 1000, 300, 5000, " $0 ms"),
+		slider("fire_shock", "Fire shock strength", "", 5, 1, 25, " $0%"),
+		toggle("death", "Death shock", "One shock at full strength when you die", true),
+		slider("death_ms", "Death shock length", "Limited by the longest shock above", 1000, 300, 5000, " $0 ms"),
 	}),
 	group("display", "Display", "For you and your viewers", {
-		toggle("icons", "Show icons", "A small icon while a device is shocking or vibrating", true),
-		toggle("preview", "Preview", "Keeps the icons (and the vignette, if it is on) visible, to set up your stream.\nNothing is sent to the devices.", false),
+		toggle("icons", "Show icons", "A small icon while the shocker is shocking or vibrating", true),
+		toggle("preview", "Preview", "Keeps the icons (and the vignette, if it is on) visible, to set up your stream.\nNothing is sent to the shocker.", false),
 		toggle("vignette", "White vignette", "The edges of the screen turn white during a shock", false),
 		slider("vignette_strength", "Vignette strength", "", 60, 10, 100, " $0%"),
 	}),
+	toggle("autostart", "Start the program with the game", "Only in the GitHub version, with unsafe mods allowed", true),
 }
 
 function ModSettingsUpdate(init_scope)

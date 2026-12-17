@@ -1,2 +1,4 @@
 /dist/
-/vendor/
+config.json
+*.log
+*.exe
