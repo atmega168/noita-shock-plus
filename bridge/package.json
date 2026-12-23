@@ -1,0 +1,7 @@
+{
+  "name": "noita-shock-bridge",
+  "version": "0.11.1",
+  "private": true,
+  "type": "module",
+  "dependencies": { "yargs": "^18.0.0" }
+}

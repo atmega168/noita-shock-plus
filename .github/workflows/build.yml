@@ -1,0 +1,44 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write   # needed to create releases
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies
+        working-directory: bridge
+        run: bun install --frozen-lockfile
+      - name: Build the exe
+        working-directory: bridge
+        run: bun build bridge.js --compile --target=bun-windows-x64 --outfile noita-shock-bridge.exe
+      - name: Check that the exe starts
+        working-directory: bridge
+        run: ./noita-shock-bridge.exe --help
+      - name: Zip the mod
+        run: |
+          Copy-Item mod noita_shock_plus -Recurse
+          Copy-Item README.md, LICENSE noita_shock_plus
+          Compress-Archive noita_shock_plus noita_shock_plus.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: noita-shock-plus
+          path: |
+            bridge/noita-shock-bridge.exe
+            noita_shock_plus.zip
+          if-no-files-found: error
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        run: gh release create $env:GITHUB_REF_NAME bridge/noita-shock-bridge.exe noita_shock_plus.zip --generate-notes --prerelease=${{ contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          
